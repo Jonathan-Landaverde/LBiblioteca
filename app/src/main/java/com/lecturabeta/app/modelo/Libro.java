@@ -3,13 +3,8 @@ package com.lecturabeta.app.modelo;
 import java.util.UUID;
 
 /**
- * Libro guardado en la biblioteca del teléfono.
- * Adaptado de tu clase Libro original (se conservaron los nombres de los campos).
- *
- * Uso de los campos de progreso:
- *  - PDF : paginaActual = página (desde 0), totalPaginas = total de páginas.
- *  - EPUB: paginaActual = capítulo (desde 0), totalPaginas = total de capítulos,
- *          desplazamiento = posición dentro del capítulo (0.0 a 1.0).
+ * Libro guardado en la biblioteca del teléfono (compatible 100 % con biblioteca.json existente
+ * y con todos los campos de la versión de escritorio).
  */
 public class Libro {
 
@@ -20,13 +15,16 @@ public class Libro {
     private String nombreOriginal;
     private String rutaCopiaLocal;
     private String rutaPortada;
-    private int calificacion; // 0 a 5 estrellas
-    private double progresoPorcentaje; // 0.0 a 100.0
+    private int calificacion;
+    private double progresoPorcentaje;
+    private int posicionGlobal;
     private int paginaActual;
     private int totalPaginas;
     private float desplazamiento;
     private double tamanoFuente = 16.0;
+    private boolean modoPdfOriginal;
     private boolean favorito;
+    private boolean migradoPaginacion;
     private long fechaAgregado;
     private long ultimaLectura;
 
@@ -75,6 +73,9 @@ public class Libro {
         return pct + "%";
     }
 
+    public int getPosicionGlobal() { return Math.max(0, posicionGlobal); }
+    public void setPosicionGlobal(int pos) { this.posicionGlobal = Math.max(0, pos); }
+
     public int getPaginaActual() { return Math.max(0, paginaActual); }
     public void setPaginaActual(int paginaActual) { this.paginaActual = Math.max(0, paginaActual); }
 
@@ -87,8 +88,14 @@ public class Libro {
     public double getTamanoFuente() { return tamanoFuente >= 12.0 ? tamanoFuente : 16.0; }
     public void setTamanoFuente(double t) { this.tamanoFuente = Math.max(12.0, Math.min(28.0, t)); }
 
+    public boolean isModoPdfOriginal() { return modoPdfOriginal; }
+    public void setModoPdfOriginal(boolean m) { this.modoPdfOriginal = m; }
+
     public boolean isFavorito() { return favorito; }
     public void setFavorito(boolean favorito) { this.favorito = favorito; }
+
+    public boolean isMigradoPaginacion() { return migradoPaginacion; }
+    public void setMigradoPaginacion(boolean migradoPaginacion) { this.migradoPaginacion = migradoPaginacion; }
 
     public long getFechaAgregado() { return fechaAgregado; }
     public void setFechaAgregado(long f) { this.fechaAgregado = f; }

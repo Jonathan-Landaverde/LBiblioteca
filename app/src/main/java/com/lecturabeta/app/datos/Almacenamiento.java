@@ -5,9 +5,7 @@ import android.content.Context;
 import java.io.File;
 
 /**
- * Rutas de almacenamiento PRIVADO de la app (equivale a tu StorageConfig original).
- * Todo vive en la carpeta interna de la app: ninguna otra app puede leerla
- * y se borra solo al desinstalar.
+ * Rutas de almacenamiento privado de la app en el dispositivo (equivalente a StorageConfig).
  */
 public final class Almacenamiento {
 
@@ -20,6 +18,10 @@ public final class Almacenamiento {
         if (raiz == null) {
             raiz = ctx.getApplicationContext().getFilesDir();
         }
+    }
+
+    public static File dirRaiz() {
+        return raiz;
     }
 
     private static File sub(String nombre) {
@@ -35,11 +37,23 @@ public final class Almacenamiento {
         return new File(raiz, "biblioteca.json");
     }
 
+    public static File archivoPreferencias() {
+        return new File(raiz, "preferencias.json");
+    }
+
     public static File dirLibros() {
         return sub("libros");
     }
 
     public static File dirPortadas() {
         return sub("portadas");
+    }
+
+    public static File dirAnotaciones() {
+        return sub("anotaciones");
+    }
+
+    public static File archivoAnotaciones(String libroId) {
+        return new File(dirAnotaciones(), libroId + ".json");
     }
 }

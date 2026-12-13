@@ -4,10 +4,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Color;
-import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
-import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 
 import com.lecturabeta.app.datos.Almacenamiento;
@@ -19,11 +16,17 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
-/** Copia los archivos elegidos al almacenamiento de la app y registra cada libro en la biblioteca. */
+/**
+ * Copia los archivos elegidos al almacenamiento interno de la app, extrae metadatos y portada
+ * y los guarda en {@link BibliotecaRepositorio}.
+ */
 public final class ImportadorLibros {
 
     public static final class Resultado {
@@ -34,10 +37,12 @@ public final class ImportadorLibros {
     private ImportadorLibros() {
     }
 
-    /** Debe llamarse desde un hilo secundario (copia archivos y renderiza portadas). */
     public static Resultado importar(Context ctx, List<Uri> uris) {
         Resultado r = new Resultado();
         BibliotecaRepositorio repo = BibliotecaRepositorio.obtener(ctx);
+        EpubParserServicio epubParser = new EpubParserServicio();
+        PdfParserServicio pdfParser = new PdfParserServicio();
+
         for (Uri uri : uris) {
             String nombre = nombreDe(ctx, uri);
             File destino = null;
@@ -49,15 +54,34 @@ public final class ImportadorLibros {
                 Libro libro = new Libro();
                 libro.setFormato(fmt);
                 libro.setNombreOriginal(nombre);
+                libro.setMigradoPaginacion(true);
+                libro.setTamanoFuente(repo.obtenerPreferencias().getTamanoFuentePredeterminado());
+
                 destino = new File(Almacenamiento.dirLibros(),
                         libro.getId() + (fmt == TipoFormato.EPUB ? ".epub" : ".pdf"));
                 copiar(ctx, uri, destino);
                 libro.setRutaCopiaLocal(destino.getAbsolutePath());
+
                 if (fmt == TipoFormato.PDF) {
-                    prepararPdf(libro, destino, nombre);
+                    PdfParserServicio.MetadatosPdf meta = pdfParser.extraerMetadatos(ctx, destino, limpiarNombre(nombre));
+                    libro.setTitulo(meta.titulo);
+                    libro.setAutor(meta.autor);
+                    libro.setTotalPaginas(meta.totalPaginas);
+                    Bitmap portada = meta.portada != null
+                            ? meta.portada
+                            : PortadaServicio.generar(libro.getTitulo(), libro.getAutor(), TipoFormato.PDF);
+                    libro.setRutaPortada(PortadaServicio.guardar(libro.getId(), portada));
                 } else {
-                    prepararEpub(libro, destino, nombre);
+                    EpubParserServicio.MetadatosEpub meta = epubParser.extraerMetadatos(destino);
+                    libro.setTitulo(meta.titulo != null && !meta.titulo.isEmpty() ? meta.titulo : limpiarNombre(nombre));
+                    libro.setAutor(meta.autor);
+                    Bitmap portada = decodificarEscalado(meta.bytesPortada);
+                    if (portada == null) {
+                        portada = PortadaServicio.generar(libro.getTitulo(), libro.getAutor(), TipoFormato.EPUB);
+                    }
+                    libro.setRutaPortada(PortadaServicio.guardar(libro.getId(), portada));
                 }
+
                 repo.guardar(libro);
                 r.agregados++;
             } catch (Exception e) {
@@ -72,63 +96,70 @@ public final class ImportadorLibros {
         return r;
     }
 
-    // ------------------------------------------------------------------ PDF
+    public static Libro crearEpubDeMuestra(Context ctx) throws IOException {
+        BibliotecaRepositorio repo = BibliotecaRepositorio.obtener(ctx);
+        Libro libro = new Libro();
+        libro.setFormato(TipoFormato.EPUB);
+        libro.setMigradoPaginacion(true);
+        libro.setTamanoFuente(repo.obtenerPreferencias().getTamanoFuentePredeterminado());
 
-    private static void prepararPdf(Libro libro, File archivo, String nombre) throws IOException {
-        ParcelFileDescriptor pfd = ParcelFileDescriptor.open(archivo, ParcelFileDescriptor.MODE_READ_ONLY);
-        PdfRenderer renderer = null;
-        try {
-            renderer = new PdfRenderer(pfd);
-            int paginas = renderer.getPageCount();
-            if (paginas <= 0) {
-                throw new IOException("el PDF no tiene páginas");
-            }
-            libro.setTotalPaginas(paginas);
-            libro.setTitulo(limpiarNombre(nombre));
-
-            PdfRenderer.Page pagina = renderer.openPage(0);
-            Bitmap portada;
-            try {
-                int w = PortadaServicio.ANCHO;
-                int h = Math.max(1, Math.round(w * pagina.getHeight() / (float) pagina.getWidth()));
-                portada = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                portada.eraseColor(Color.WHITE);
-                pagina.render(portada, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-            } finally {
-                pagina.close();
-            }
-            libro.setRutaPortada(PortadaServicio.guardar(libro.getId(), portada));
-        } catch (SecurityException e) {
-            throw new IOException("el PDF está protegido con contraseña");
-        } finally {
-            if (renderer != null) {
-                renderer.close();
-            }
-            pfd.close();
+        File destino = new File(Almacenamiento.dirLibros(), libro.getId() + ".epub");
+        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(destino))) {
+            escribirZip(zos, "mimetype", "application/epub+zip");
+            escribirZip(zos, "META-INF/container.xml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n"
+                    + "  <rootfiles>\n"
+                    + "    <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>\n"
+                    + "  </rootfiles>\n"
+                    + "</container>");
+            escribirZip(zos, "OEBPS/content.opf",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"BookId\" version=\"3.0\">\n"
+                    + "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+                    + "    <dc:title>A Oscuras — Muestra Interactiva</dc:title>\n"
+                    + "    <dc:creator>Lectura Beta</dc:creator>\n"
+                    + "    <dc:language>es</dc:language>\n"
+                    + "  </metadata>\n"
+                    + "  <manifest>\n"
+                    + "    <item id=\"cap1\" href=\"cap1.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
+                    + "    <item id=\"cap2\" href=\"cap2.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
+                    + "  </manifest>\n"
+                    + "  <spine>\n"
+                    + "    <itemref idref=\"cap1\"/>\n"
+                    + "    <itemref idref=\"cap2\"/>\n"
+                    + "  </spine>\n"
+                    + "</package>");
+            escribirZip(zos, "OEBPS/cap1.xhtml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Capítulo 1</title></head><body>\n"
+                    + "<h1>Capítulo 1: En la sala de guardia</h1>\n"
+                    + "<p>Con la cita de psicología en la agenda, ella había dejado de temblar y poco a poco empezaba a regresarle el color a las mejillas. En la sala ya solo quedaba con nosotras otra enfermera, que había sustituido a las dos tan poco cooperadoras de hacía un rato.</p>\n"
+                    + "<p>Se trataba de Tanya, una mujer serena y esbelta de cuarenta y pico años que trabajaba en unidades de traumatología desde hacía casi el mismo tiempo que llevaba Brinley en el mundo. Era mi compañera preferida. Rendía genial bajo presión, tenía un trato excelente con los pacientes y sabía atender a la gente en situaciones de emergencia mejor que la mayoría de los médicos del hospital.</p>\n"
+                    + "<p>En ese momento, Tanya estaba junto a Brinley cerca de la ventana, le hablaba a la joven en voz baja y le apretaba el hombro con una mano. Oí fragmentos sueltos de la conversación mientras recogía mis cosas y las de Brinley; confiaba en que Tanya sabría qué palabras utilizar para alejarla del punto crítico.</p>\n"
+                    + "</body></html>");
+            escribirZip(zos, "OEBPS/cap2.xhtml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Capítulo 2</title></head><body>\n"
+                    + "<h1>Capítulo 2: Lectura cómoda</h1>\n"
+                    + "<p>Toca los bordes izquierdo o derecho o desliza horizontalmente para avanzar entre páginas. Mantén pulsada cualquier palabra para seleccionar una frase y abrir la barra contextual con subrayado de línea verde, resaltado sólido o línea ondulada, notas y búsqueda.</p>\n"
+                    + "</body></html>");
         }
+
+        EpubParserServicio.MetadatosEpub meta = new EpubParserServicio().extraerMetadatos(destino);
+        libro.setTitulo(meta.titulo);
+        libro.setAutor(meta.autor);
+        libro.setRutaCopiaLocal(destino.getAbsolutePath());
+        Bitmap portada = PortadaServicio.generar(libro.getTitulo(), libro.getAutor(), TipoFormato.EPUB);
+        libro.setRutaPortada(PortadaServicio.guardar(libro.getId(), portada));
+        repo.guardar(libro);
+        return libro;
     }
 
-    // ----------------------------------------------------------------- EPUB
-
-    private static void prepararEpub(Libro libro, File archivo, String nombre) throws IOException {
-        EpubArchivo epub = new EpubArchivo(archivo);
-        try {
-            if (epub.capitulos() == 0) {
-                throw new IOException("el EPUB no tiene contenido legible");
-            }
-            String t = epub.titulo();
-            libro.setTitulo(t.isEmpty() ? limpiarNombre(nombre) : t);
-            libro.setAutor(epub.autor());
-            libro.setTotalPaginas(epub.capitulos());
-
-            Bitmap portada = decodificarEscalado(epub.portada());
-            if (portada == null) {
-                portada = PortadaServicio.generar(libro.getTitulo());
-            }
-            libro.setRutaPortada(PortadaServicio.guardar(libro.getId(), portada));
-        } finally {
-            epub.close();
-        }
+    private static void escribirZip(ZipOutputStream zos, String nombre, String contenido) throws IOException {
+        zos.putNextEntry(new ZipEntry(nombre));
+        zos.write(contenido.getBytes(StandardCharsets.UTF_8));
+        zos.closeEntry();
     }
 
     private static Bitmap decodificarEscalado(byte[] datos) {
@@ -145,8 +176,6 @@ public final class ImportadorLibros {
         op.inSampleSize = Math.max(1, limites.outWidth / (PortadaServicio.ANCHO * 2));
         return BitmapFactory.decodeByteArray(datos, 0, datos.length, op);
     }
-
-    // ------------------------------------------------------------ Utilidades
 
     private static void copiar(Context ctx, Uri uri, File destino) throws IOException {
         InputStream in = ctx.getContentResolver().openInputStream(uri);
@@ -174,7 +203,6 @@ public final class ImportadorLibros {
         if ("application/epub+zip".equals(mime)) {
             return TipoFormato.EPUB;
         }
-        // Último recurso: mirar los primeros bytes del archivo
         try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
             if (in != null) {
                 byte[] b = new byte[4];
@@ -188,7 +216,6 @@ public final class ImportadorLibros {
                 }
             }
         } catch (IOException ignorada) {
-            // se devuelve null abajo
         }
         return null;
     }
@@ -203,7 +230,6 @@ public final class ImportadorLibros {
                 }
             }
         } catch (Exception ignorada) {
-            // se usa el respaldo
         }
         String ultimo = uri.getLastPathSegment();
         return ultimo != null ? ultimo : "libro";
