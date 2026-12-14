@@ -293,7 +293,7 @@ public class MainActivity extends Activity {
         logo.setElevation(Ui.dp(this, 10));
         centro.addView(logo, new LinearLayout.LayoutParams(tamLogo, tamLogo));
 
-        TextView nombre = Ui.texto(this, "Lectura Beta", 24f, Ui.TEXTO_PRIMARIO);
+        TextView nombre = Ui.texto(this, "Bienvenida", 24f, Ui.TEXTO_PRIMARIO);
         nombre.setTypeface(null, Typeface.BOLD);
         LinearLayout.LayoutParams lpNom = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
