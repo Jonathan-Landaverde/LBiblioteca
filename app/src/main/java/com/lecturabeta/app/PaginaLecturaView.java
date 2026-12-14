@@ -444,59 +444,59 @@ public class PaginaLecturaView extends View {
         int anchoUtil = Math.max(120, w - padHorizontalPx * 2);
 
         if (paginaActual.tieneEncabezadoCapitulo()) {
-            // Respiro superior editorial al iniciar un capítulo
-            textoOffsetY += Ui.dp(getContext(), 14);
+            // Estructura fiel al orden original del archivo EPUB:
+            // 1) Primera línea original (ej. "9", "CAPÍTULO 5", "CAPÍTULO 2") alineada a la izquierda
+            // 2) Segunda línea original (ej. "Aly", "Wendy", "La sombra") debajo alineada a la izquierda
+            // 3) Imagen del capítulo (si existe) debajo del título/subtítulo, antes del primer párrafo
+            textoOffsetY += Ui.dp(getContext(), 10);
 
-            // 1. Si el capítulo tiene imagen decorativa, se muestra primero centrada arriba
+            String linea1 = paginaActual.getEncabezadoNumero();
+            if (!linea1.isEmpty()) {
+                TextPaint pL1 = new TextPaint(textPaint);
+                boolean soloDigitos = linea1.length() <= 4;
+                if (soloDigitos) {
+                    pL1.setTypeface(Typeface.create(textPaint.getTypeface(), Typeface.BOLD));
+                    pL1.setTextSize(textPaint.getTextSize() * 1.65f);
+                } else {
+                    pL1.setTextSize(textPaint.getTextSize() * 1.15f);
+                }
+                StaticLayout sl1 = StaticLayout.Builder
+                        .obtain(linea1, 0, linea1.length(), pL1, anchoUtil)
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setIncludePad(false)
+                        .build();
+                canvas.save();
+                canvas.translate(padHorizontalPx, textoOffsetY);
+                sl1.draw(canvas);
+                canvas.restore();
+                textoOffsetY += sl1.getHeight() + Ui.dp(getContext(), 14);
+            }
+
+            String linea2 = paginaActual.getEncabezadoSubtitulo();
+            if (!linea2.isEmpty()) {
+                TextPaint pL2 = new TextPaint(textPaint);
+                pL2.setTextSize(textPaint.getTextSize() * 1.05f);
+                StaticLayout sl2 = StaticLayout.Builder
+                        .obtain(linea2, 0, linea2.length(), pL2, anchoUtil)
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setIncludePad(false)
+                        .build();
+                canvas.save();
+                canvas.translate(padHorizontalPx, textoOffsetY);
+                sl2.draw(canvas);
+                canvas.restore();
+                textoOffsetY += sl2.getHeight() + Ui.dp(getContext(), 14);
+            }
+
+            // Si el capítulo incluye imagen (ej. orla decorativa), se dibuja debajo del encabezado original
             if (bitmapCabecera != null && !bitmapCabecera.isRecycled()) {
-                int altoImg = Math.min(altoCabeceraMaxPx, Ui.dp(getContext(), 120));
+                int altoImg = Math.min(altoCabeceraMaxPx, Ui.dp(getContext(), 110));
                 dibujarBitmapCentrado(canvas, bitmapCabecera,
                         padHorizontalPx, Math.round(textoOffsetY),
                         anchoUtil, altoImg);
                 textoOffsetY += altoImg + Ui.dp(getContext(), 14);
-            }
-
-            // 2. Nombre del capítulo (o "Capítulo" si no tiene nombre propio) centrado y destacado
-            String encNombre = paginaActual.getEncabezadoSubtitulo();
-            String encNum = paginaActual.getEncabezadoNumero();
-            if (encNombre.isEmpty() && !encNum.isEmpty()) {
-                encNombre = "Capítulo";
-            }
-
-            if (!encNombre.isEmpty()) {
-                TextPaint pNom = new TextPaint(textPaint);
-                pNom.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
-                pNom.setTextSize(Ui.spPx(getContext(), 22f));
-                StaticLayout slNom = StaticLayout.Builder
-                        .obtain(encNombre, 0, encNombre.length(), pNom, anchoUtil)
-                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                        .setIncludePad(false)
-                        .build();
-                canvas.save();
-                canvas.translate(padHorizontalPx, textoOffsetY);
-                slNom.draw(canvas);
-                canvas.restore();
-                textoOffsetY += slNom.getHeight() + Ui.dp(getContext(), 8);
-            }
-
-            // 3. Número del capítulo centrado debajo del nombre
-            if (!encNum.isEmpty()) {
-                TextPaint pNum = new TextPaint(textPaint);
-                pNum.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
-                boolean soloDigitos = encNum.length() <= 4;
-                pNum.setTextSize(Ui.spPx(getContext(), soloDigitos ? 26f : 17.5f));
-                StaticLayout slNum = StaticLayout.Builder
-                        .obtain(encNum, 0, encNum.length(), pNum, anchoUtil)
-                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                        .setIncludePad(false)
-                        .build();
-                canvas.save();
-                canvas.translate(padHorizontalPx, textoOffsetY);
-                slNum.draw(canvas);
-                canvas.restore();
-                textoOffsetY += slNum.getHeight() + Ui.dp(getContext(), 16);
             } else {
-                textoOffsetY += Ui.dp(getContext(), 10);
+                textoOffsetY += Ui.dp(getContext(), 6);
             }
         } else if (bitmapCabecera != null && !bitmapCabecera.isRecycled()) {
             dibujarBitmapCentrado(canvas, bitmapCabecera,

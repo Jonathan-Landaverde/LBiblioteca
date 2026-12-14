@@ -30,7 +30,7 @@ import java.util.Map;
 public final class CacheContenidoLibro {
 
     private static final int MAGIC = 0x4C424331; // "LBC1"
-    private static final int VERSION = 3;
+    private static final int VERSION = 5;
     private static final int MAX_EN_MEMORIA = 2;
 
     /**

@@ -306,7 +306,7 @@ public class EpubParserServicio {
                 continue;
             }
             // Omite elementos que ya están dentro de un párrafo, lista, cita o título para evitar texto repetido
-            if (!el.parents().select("p, li, blockquote, h1, h2, h3, h4").isEmpty()) {
+            if (el.parent() != null && el.parent().closest("p, li, blockquote, h1, h2, h3, h4") != null) {
                 continue;
             }
 
@@ -454,7 +454,7 @@ public class EpubParserServicio {
         List<Element> encabezados = new ArrayList<>();
 
         for (Element el : candidatos) {
-            if (!el.parents().select("h1, h2, h3, h4, p, li, blockquote").isEmpty()) {
+            if (el.parent() != null && el.parent().closest("h1, h2, h3, h4, p, li, blockquote") != null) {
                 continue;
             }
             String txt = el.text().replace('\u00A0', ' ').replaceAll("\\s+", " ").trim();
@@ -508,67 +508,9 @@ public class EpubParserServicio {
         for (Element el : encabezados) {
             el.remove();
         }
-
-        // Normaliza el resultado en [numero, nombre]:
-        // - Si solo hay número (ej. "14" o "CAPÍTULO 14"), usa "Capítulo" como nombre por defecto.
-        // - Si hay número y nombre (ej. "16" + "Josh" o "CAPÍTULO 18" + "La manipuladora"), conserva ambos.
-        String numFinal;
-        String nomFinal;
-        if (!linea2.isEmpty()) {
-            if (pareceNumeroCapitulo(linea1) && !pareceNumeroCapitulo(linea2)) {
-                numFinal = linea1;
-                nomFinal = linea2;
-            } else if (!pareceNumeroCapitulo(linea1) && pareceNumeroCapitulo(linea2)) {
-                nomFinal = linea1;
-                numFinal = linea2;
-            } else {
-                numFinal = linea1;
-                nomFinal = linea2;
-            }
-        } else {
-            String soloNum = extraerSoloNumeroDeCapitulo(linea1);
-            if (!soloNum.isEmpty()) {
-                nomFinal = "Capítulo";
-                numFinal = soloNum;
-            } else {
-                nomFinal = linea1;
-                numFinal = "";
-            }
-        }
-        return new String[]{numFinal, nomFinal};
-    }
-
-    /**
-     * Qué hace: Indica si un texto corto corresponde a un número o etiqueta de capítulo
-     * (por ejemplo "2", "22", "CAPÍTULO 18", "Capítulo IV", "Chapter 5").
-     * Qué necesita para funcionar: La cadena de texto a evaluar.
-     */
-    private boolean pareceNumeroCapitulo(String texto) {
-        if (texto == null) return false;
-        String t = texto.trim().toLowerCase(Locale.ROOT);
-        return t.matches("^\\d{1,4}$")
-                || t.matches("^(cap[ií]tulo|chapter|cap\\.?|parte|part)\\s*[\\divxlc]+$");
-    }
-
-    /**
-     * Qué hace: Si la línea es únicamente un número de capítulo (ej. "14" o "CAPÍTULO 14"),
-     * devuelve el número limpio ("14") para mostrar "Capítulo" arriba y el número debajo.
-     * Qué necesita para funcionar: La cadena de texto a evaluar.
-     */
-    private String extraerSoloNumeroDeCapitulo(String texto) {
-        if (texto == null) return "";
-        String t = texto.trim();
-        if (t.matches("^\\d{1,4}$")) {
-            return t;
-        }
-        String lower = t.toLowerCase(Locale.ROOT);
-        if (lower.matches("^(cap[ií]tulo|chapter|cap\\.?)\\s+[\\divxlc]+$")) {
-            int sp = t.lastIndexOf(' ');
-            if (sp >= 0 && sp + 1 < t.length()) {
-                return t.substring(sp + 1).trim();
-            }
-        }
-        return "";
+        // Conserva exactamente el orden original tal cual viene en el EPUB (ej. "9" -> "Aly",
+        // "CAPÍTULO 5" -> "Wendy", "CAPÍTULO 2" -> "La sombra"), sin invertir ni inventar texto.
+        return new String[]{linea1, linea2};
     }
 
     /**
