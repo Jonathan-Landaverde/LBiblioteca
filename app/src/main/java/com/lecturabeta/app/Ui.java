@@ -18,11 +18,20 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * Paleta de colores, temas, iconos vectoriales y ayudantes visuales compartidos,
- * sincronizados con TemaOscuro y estilos-oscuro.css de la versión de escritorio.
+ * Clase de utilidades visuales compartidas en toda la aplicación.
+ *
+ * Qué hace:
+ * Centraliza la paleta de colores oscuros, los 4 temas de lectura, la conversión de
+ * medidas (dp y sp a píxeles), la creación de fondos redondeados/punteados, textos,
+ * botones y los iconos vectoriales dibujados por código (sincronizados con la versión de escritorio).
+ *
+ * Qué necesita para funcionar:
+ * No necesita instanciarse porque todos sus métodos y constantes son estáticos.
+ * Los métodos que crean vistas o convierten medidas necesitan un {@link Context} de Android.
  */
 public final class Ui {
 
+    // Colores base de la interfaz oscura (fondos, tarjetas, paneles y bordes)
     public static final int FONDO_PRINCIPAL = Color.parseColor("#101216");
     public static final int SUPERFICIE = Color.parseColor("#181B22");
     public static final int PANEL_AJUSTES = Color.parseColor("#151820");
@@ -30,50 +39,102 @@ public final class Ui {
     public static final int PILL_BUSQUEDA = Color.parseColor("#1E222B");
     public static final int BORDE_SUTIL = Color.parseColor("#2D3340");
 
+    // Colores para textos según su nivel de importancia
     public static final int TEXTO_PRIMARIO = Color.parseColor("#E6E9F0");
     public static final int TEXTO_SECUNDARIO = Color.parseColor("#9CA3AF");
     public static final int TEXTO_ATENUADO = Color.parseColor("#6B7280");
 
+    // Colores de acento para acciones, favoritos, estrellas y selección de texto
     public static final int VERDE_PRIORIDAD = Color.parseColor("#22C55E");
     public static final int ESTRELLA_ACTIVA = Color.parseColor("#FACC15");
     public static final int ESTRELLA_INACTIVA = Color.parseColor("#4B5563");
     public static final int CORAZON_FAVORITO = Color.parseColor("#F43F5E");
     public static final int ACENTO_SELECCION = Color.parseColor("#8B5CF6");
 
-    // Los 4 temas de lectura
+    // Los 4 temas de lectura disponibles (guardados como texto hexadecimal)
     public static final String HEX_OSCURO_CLASICO = "#121418";
     public static final String HEX_NEGRO_OLED = "#050608";
     public static final String HEX_SEPIA_NOCTURNO = "#1B1713";
     public static final String HEX_TEMA_CLARO = "#F5F6F8";
 
-    // Paleta de subrayado (prioriza verde)
+    // Paleta de 5 colores predefinidos para subrayar texto (el verde es el prioritario)
     public static final String[] PALETA_SUBRAYADO = {
             "#EF4444", "#FACC15", "#22C55E", "#3B82F6", "#8B5CF6"
     };
 
+    /**
+     * Lista cerrada de todos los iconos vectoriales que la app sabe dibujar por código.
+     *
+     * Qué hace:
+     * Permite pedir un icono por nombre (sin usar archivos PNG o XML externos).
+     *
+     * Qué necesita para funcionar:
+     * Nada adicional; se pasa como parámetro a {@link #crearVistaIcono} o {@link #iconoDrawable}.
+     */
     public enum TipoIcono {
         LUPA, FILTRO, MENU_PUNTOS, CERRAR, MAS, FLECHA_ATRAS,
         LISTA_NOTAS, CORAZON_LLENO, CORAZON_BORDE, GUARDADO_LOCAL,
         ESTRELLA_LLENA, ESTRELLA_BORDE, COPIAR, BORRAR, NOTA_LAPIZ, MARCADOR, PALETA
     }
 
+    /**
+     * Qué hace:
+     * Constructor privado que impide crear objetos de la clase Ui, ya que
+     * solo contiene constantes y métodos estáticos.
+     *
+     * Qué necesita para funcionar:
+     * No recibe parámetros y nunca se llama desde fuera.
+     */
     private Ui() {
     }
 
+    /**
+     * Qué hace:
+     * Convierte una medida en dp (píxeles independientes de densidad) a píxeles reales
+     * de la pantalla del teléfono, redondeados al entero más cercano.
+     *
+     * Qué necesita para funcionar:
+     * - c: Context de Android para consultar la densidad de la pantalla (DisplayMetrics).
+     * - valor: cantidad en dp que se desea convertir.
+     */
     public static int dp(Context c, float valor) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, valor,
                 c.getResources().getDisplayMetrics()));
     }
 
+    /**
+     * Qué hace:
+     * Convierte un tamaño de letra en sp (píxeles escalables según preferencia de fuente
+     * del usuario) a píxeles reales en formato decimal (float).
+     *
+     * Qué necesita para funcionar:
+     * - c: Context de Android para leer la configuración de pantalla y escala de fuente.
+     * - sp: tamaño de texto en unidades sp.
+     */
     public static float spPx(Context c, float sp) {
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp,
                 c.getResources().getDisplayMetrics());
     }
 
+    /**
+     * Qué hace:
+     * Comprueba si el color de tema recibido corresponde al tema claro.
+     *
+     * Qué necesita para funcionar:
+     * - hex: código hexadecimal del tema de lectura (por ejemplo "#F5F6F8").
+     */
     public static boolean esTemaClaro(String hex) {
         return HEX_TEMA_CLARO.equalsIgnoreCase(hex);
     }
 
+    /**
+     * Qué hace:
+     * Convierte el código hexadecimal de un tema de lectura en un color entero de Android
+     * para usarlo como fondo. Si el texto es inválido o falla, devuelve el tema oscuro clásico.
+     *
+     * Qué necesita para funcionar:
+     * - hex: cadena con el color hexadecimal del fondo del tema.
+     */
     public static int colorFondoTema(String hex) {
         try {
             return Color.parseColor(hex);
@@ -82,6 +143,14 @@ public final class Ui {
         }
     }
 
+    /**
+     * Qué hace:
+     * Elige automáticamente el color de letra adecuado para que contraste bien con el
+     * tema de lectura activo (texto oscuro sobre tema claro, crema sobre sepia, gris claro sobre oscuro).
+     *
+     * Qué necesita para funcionar:
+     * - hex: código hexadecimal del tema de lectura actual.
+     */
     public static int colorTextoTema(String hex) {
         if (esTemaClaro(hex)) {
             return Color.parseColor("#1B1E24");
@@ -92,6 +161,15 @@ public final class Ui {
         return Color.parseColor("#DCE0E8");
     }
 
+    /**
+     * Qué hace:
+     * Convierte un texto hexadecimal en un color entero de Android de forma segura,
+     * evitando errores si el texto viene vacío, nulo o mal escrito.
+     *
+     * Qué necesita para funcionar:
+     * - hex: cadena con el color hexadecimal (ej. "#22C55E").
+     * - respaldo: color entero por defecto que se devuelve si hex no es válido.
+     */
     public static int colorSeguro(String hex, int respaldo) {
         if (hex == null || hex.trim().isEmpty()) {
             return respaldo;
@@ -103,6 +181,17 @@ public final class Ui {
         }
     }
 
+    /**
+     * Qué hace:
+     * Crea un fondo rectangular con esquinas redondeadas y borde opcional, listo para
+     * asignarse con setBackground() a botones, tarjetas o cápsulas.
+     *
+     * Qué necesita para funcionar:
+     * - colorFondo: color de relleno interior.
+     * - radioPx: radio de las esquinas redondeadas en píxeles (un número muy alto crea una cápsula/círculo).
+     * - colorBorde: color del borde exterior.
+     * - anchoBordePx: grosor del borde en píxeles (si es 0 o menor, no dibuja borde).
+     */
     public static GradientDrawable cajaRedondeada(int colorFondo, float radioPx, int colorBorde, int anchoBordePx) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(colorFondo);
@@ -113,14 +202,36 @@ public final class Ui {
         return gd;
     }
 
+    /**
+     * Qué hace:
+     * Crea un fondo rectangular con esquinas redondeadas y un borde con línea discontinua
+     * (guiones de 6 dp separados por espacios de 5 dp).
+     *
+     * Qué necesita para funcionar:
+     * - c: Context de Android para convertir las medidas de dp a píxeles.
+     * - colorFondo: color interior de la caja.
+     * - radioDp: radio de redondeo de las esquinas en dp.
+     * - colorBorde: color de los guiones del borde.
+     */
     public static GradientDrawable cajaPunteada(Context c, int colorFondo, float radioDp, int colorBorde) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(colorFondo);
         gd.setCornerRadius(dp(c, radioDp));
+        // setStroke(grosor, color, largoDelGuion, espacioEntreGuiones)
         gd.setStroke(dp(c, 1.5f), colorBorde, dp(c, 6), dp(c, 5));
         return gd;
     }
 
+    /**
+     * Qué hace:
+     * Crea rápidamente un TextView ya configurado con su texto, tamaño en sp y color.
+     *
+     * Qué necesita para funcionar:
+     * - c: Context de Android para construir la vista.
+     * - t: texto que se mostrará.
+     * - sp: tamaño de la fuente en unidades sp.
+     * - color: color entero del texto.
+     */
     public static TextView texto(Context c, String t, float sp, int color) {
         TextView tv = new TextView(c);
         tv.setText(t);
@@ -129,6 +240,15 @@ public final class Ui {
         return tv;
     }
 
+    /**
+     * Qué hace:
+     * Crea un botón de estilo secundario (fondo gris oscuro elevado, borde sutil,
+     * esquinas redondeadas y texto claro centrado).
+     *
+     * Qué necesita para funcionar:
+     * - c: Context de Android para crear el TextView y calcular rellenos en dp.
+     * - etiqueta: texto que aparecerá dentro del botón.
+     */
     public static TextView botonSecundario(Context c, String etiqueta) {
         TextView tv = texto(c, etiqueta, 12.5f, TEXTO_PRIMARIO);
         tv.setGravity(Gravity.CENTER);
@@ -137,6 +257,15 @@ public final class Ui {
         return tv;
     }
 
+    /**
+     * Qué hace:
+     * Crea un botón de acción principal destacado (fondo verde prioritario, texto oscuro
+     * en negrita centrado y esquinas redondeadas).
+     *
+     * Qué necesita para funcionar:
+     * - c: Context de Android para crear el TextView y convertir medidas dp.
+     * - etiqueta: texto que aparecerá dentro del botón.
+     */
     public static TextView botonPrimario(Context c, String etiqueta) {
         TextView tv = texto(c, etiqueta, 13f, Color.parseColor("#0B120D"));
         tv.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -146,6 +275,16 @@ public final class Ui {
         return tv;
     }
 
+    /**
+     * Qué hace:
+     * Crea una vista cuadrada que muestra uno de los iconos vectoriales dibujados por código.
+     *
+     * Qué necesita para funcionar:
+     * - c: Context de Android para crear la View y convertir el tamaño de dp a píxeles.
+     * - tipo: qué icono dibujar (del enum {@link TipoIcono}).
+     * - tamDp: ancho y alto del icono en dp.
+     * - color: color con el que se pintará el icono.
+     */
     public static View crearVistaIcono(Context c, TipoIcono tipo, int tamDp, int color) {
         View v = new View(c);
         v.setBackground(new IconoDrawable(tipo, color));
@@ -154,38 +293,77 @@ public final class Ui {
         return v;
     }
 
+    /**
+     * Qué hace:
+     * Devuelve directamente el objeto {@link Drawable} de un icono vectorial, útil cuando
+     * se quiere poner en un ImageView o como icono compuesto sin crear una View nueva.
+     *
+     * Qué necesita para funcionar:
+     * - tipo: icono elegido del enum {@link TipoIcono}.
+     * - color: color entero con el que se dibujará.
+     */
     public static Drawable iconoDrawable(TipoIcono tipo, int color) {
         return new IconoDrawable(tipo, color);
     }
 
     /**
-     * Drawable vectorial ligero que dibuja los mismos iconos limpios de la versión de escritorio.
+     * Drawable vectorial ligero que dibuja los iconos de la app directamente en un Canvas,
+     * manteniendo el mismo diseño limpio de la versión de escritorio sin depender de imágenes.
+     *
+     * Qué hace:
+     * Dibuja trazos y figuras geométricas sobre una cuadrícula virtual de 24x24 unidades
+     * y la escala automáticamente al tamaño real del área disponible.
+     *
+     * Qué necesita para funcionar:
+     * Un {@link TipoIcono} que indica qué figura dibujar y un color entero para el pincel.
      */
     private static class IconoDrawable extends Drawable {
         private final TipoIcono tipo;
+        // Pincel con suavizado de bordes (anti-aliasing) para que las líneas no se vean pixeladas
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int color;
 
+        /**
+         * Qué hace:
+         * Guarda el tipo de icono y el color que se usarán cada vez que Android pida dibujarlo.
+         *
+         * Qué necesita para funcionar:
+         * - tipo: icono del enum {@link TipoIcono}.
+         * - color: color entero ARGB.
+         */
         IconoDrawable(TipoIcono tipo, int color) {
             this.tipo = tipo;
             this.color = color;
         }
 
+        /**
+         * Qué hace:
+         * Dibuja el icono elegido sobre el lienzo (Canvas) escalándolo proporcionalmente
+         * desde un sistema de coordenadas fijo de 24x24 al rectángulo real del Drawable.
+         *
+         * Qué necesita para funcionar:
+         * - canvas: lienzo proporcionado por Android donde se pinta el icono.
+         * - getBounds(): límites reales (ancho y alto) asignados a este Drawable.
+         */
         @Override
         public void draw(Canvas canvas) {
             Rect b = getBounds();
             if (b.width() <= 0 || b.height() <= 0) {
                 return;
             }
+            // Calculamos la escala para que un dibujo diseñado en 24x24 quepa centrado sin deformarse
             float s = Math.min(b.width(), b.height()) / 24f;
             canvas.save();
+            // Movemos el origen para centrar el cuadrado de 24x24 dentro de los límites reales
             canvas.translate(b.left + (b.width() - 24f * s) / 2f, b.top + (b.height() - 24f * s) / 2f);
+            // Escalamos el Canvas para poder dibujar usando coordenadas sencillas de 0 a 24
             canvas.scale(s, s);
 
             paint.setColor(color);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
 
+            // Según el tipo de icono, dibujamos sus líneas, círculos o figuras (Path)
             switch (tipo) {
                 case LUPA -> {
                     paint.setStyle(Paint.Style.STROKE);
@@ -267,6 +445,7 @@ public final class Ui {
                     }
                 }
                 case COPIAR -> {
+                    // Hoja delantera (rectángulo redondeado) + borde de la hoja trasera
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(1.9f);
                     canvas.drawRoundRect(new RectF(8.5f, 6.5f, 19.5f, 20.5f), 2f, 2f, paint);
@@ -279,6 +458,7 @@ public final class Ui {
                     canvas.drawPath(back, paint);
                 }
                 case BORRAR -> {
+                    // Icono de bote de basura: tapa, manija, cuerpo y dos líneas internas
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(2.0f);
                     canvas.drawLine(5f, 6.5f, 19f, 6.5f, paint);
@@ -288,6 +468,7 @@ public final class Ui {
                     canvas.drawLine(13.7f, 10.5f, 13.7f, 16.5f, paint);
                 }
                 case NOTA_LAPIZ -> {
+                    // Silueta diagonal de un lápiz usando un polígono cerrado
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(2.0f);
                     Path pen = new Path();
@@ -300,6 +481,7 @@ public final class Ui {
                     canvas.drawPath(pen, paint);
                 }
                 case MARCADOR -> {
+                    // Cinta de marcador de libro con muesca triangular en la parte inferior
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(2.0f);
                     Path bm = new Path();
@@ -312,6 +494,7 @@ public final class Ui {
                     canvas.drawPath(bm, paint);
                 }
                 case PALETA -> {
+                    // Círculo exterior y 4 puntos que representan manchas de pintura
                     paint.setStyle(Paint.Style.STROKE);
                     paint.setStrokeWidth(1.9f);
                     canvas.drawCircle(12f, 12f, 8.2f, paint);
@@ -322,9 +505,18 @@ public final class Ui {
                     canvas.drawCircle(14.5f, 14.5f, 1.5f, paint);
                 }
             }
+            // Restauramos el estado del Canvas para no afectar a otros dibujos
             canvas.restore();
         }
 
+        /**
+         * Qué hace:
+         * Construye la silueta (Path) de un corazón en la cuadrícula de 24x24 usando
+         * curvas suaves de Bézier cúbicas (cubicTo) desde la punta inferior hacia ambos lados.
+         *
+         * Qué necesita para funcionar:
+         * No requiere parámetros; devuelve el Path listo para rellenar o delinear.
+         */
         private Path crearPathCorazon() {
             Path p = new Path();
             p.moveTo(12f, 20.4f);
@@ -338,11 +530,22 @@ public final class Ui {
             return p;
         }
 
+        /**
+         * Qué hace:
+         * Construye la silueta (Path) de una estrella de 5 puntas en la cuadrícula de 24x24.
+         * Calcula 10 vértices alrededor del centro alternando un radio exterior (punta)
+         * y un radio interior (valle) cada 36 grados.
+         *
+         * Qué necesita para funcionar:
+         * No requiere parámetros; devuelve el Path cerrado de la estrella.
+         */
         private Path crearPathEstrella() {
             Path p = new Path();
             double cx = 12.0, cy = 12.3, rOut = 9.2, rIn = 4.1;
             for (int i = 0; i < 10; i++) {
+                // Empezamos en -90 grados para que la primera punta apunte hacia arriba
                 double ang = Math.toRadians(-90 + i * 36);
+                // Índices pares = puntas externas; índices impares = esquinas internas
                 double r = (i % 2 == 0) ? rOut : rIn;
                 float x = (float) (cx + Math.cos(ang) * r);
                 float y = (float) (cy + Math.sin(ang) * r);
@@ -356,16 +559,38 @@ public final class Ui {
             return p;
         }
 
+        /**
+         * Qué hace:
+         * Ajusta la transparencia del pincel con el que se dibuja el icono.
+         *
+         * Qué necesita para funcionar:
+         * - alpha: nivel de opacidad entre 0 (invisible) y 255 (opaco).
+         */
         @Override
         public void setAlpha(int alpha) {
             paint.setAlpha(alpha);
         }
 
+        /**
+         * Qué hace:
+         * Permite aplicar un filtro de color (tinte) encima del icono si Android lo solicita.
+         *
+         * Qué necesita para funcionar:
+         * - colorFilter: objeto {@link ColorFilter} o null para quitar el filtro.
+         */
         @Override
         public void setColorFilter(ColorFilter colorFilter) {
             paint.setColorFilter(colorFilter);
         }
 
+        /**
+         * Qué hace:
+         * Informa a Android que este Drawable tiene zonas transparentes (translúcido)
+         * para que se mezcle correctamente con el fondo que hay detrás.
+         *
+         * Qué necesita para funcionar:
+         * No requiere parámetros; método obligatorio de la clase {@link Drawable}.
+         */
         @Override
         @SuppressWarnings("deprecation")
         public int getOpacity() {

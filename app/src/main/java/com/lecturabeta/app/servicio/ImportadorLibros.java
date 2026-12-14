@@ -24,19 +24,51 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Copia los archivos elegidos al almacenamiento interno de la app, extrae metadatos y portada
- * y los guarda en {@link BibliotecaRepositorio}.
+ * Qué hace:
+ * Clase de utilidad encargada de importar libros (PDF y EPUB) elegidos por el usuario: los copia
+ * al almacenamiento interno de la app, extrae sus metadatos y portada (o genera una portada si no
+ * tienen) y los registra en {@link BibliotecaRepositorio}. También puede crear un libro EPUB de muestra.
+ *
+ * Qué necesita para funcionar:
+ * - El {@link Context} de Android para leer archivos desde {@link Uri} mediante {@code ContentResolver}.
+ * - Los servicios {@link EpubParserServicio}, {@link PdfParserServicio} y {@link PortadaServicio}.
+ * - {@link Almacenamiento} (para saber dónde guardar los archivos) y {@link BibliotecaRepositorio}.
  */
 public final class ImportadorLibros {
 
+    /**
+     * Qué hace:
+     * Guarda el resumen de una importación: cuántos libros se agregaron con éxito y la lista de
+     * mensajes de error de los archivos que fallaron.
+     *
+     * Qué necesita para funcionar:
+     * No requiere parámetros; se llena automáticamente dentro de {@link #importar(Context, List)}.
+     */
     public static final class Resultado {
         public int agregados;
         public final List<String> errores = new ArrayList<>();
     }
 
+    /**
+     * Qué hace:
+     * Constructor privado vacío para impedir instanciar esta clase, ya que todos sus métodos son estáticos.
+     *
+     * Qué necesita para funcionar:
+     * No recibe parámetros ni recursos.
+     */
     private ImportadorLibros() {
     }
 
+    /**
+     * Qué hace:
+     * Recorre una lista de archivos seleccionados por el usuario, verifica que sean PDF o EPUB,
+     * los copia a la carpeta privada de la app, extrae título/autor/portada y guarda cada libro
+     * en la biblioteca. Si algún archivo falla, borra la copia incompleta y anota el error.
+     *
+     * Qué necesita para funcionar:
+     * - {@code ctx}: contexto de Android para acceder al {@code ContentResolver} y al repositorio.
+     * - {@code uris}: lista de {@link Uri} devueltas por el selector de archivos del sistema.
+     */
     public static Resultado importar(Context ctx, List<Uri> uris) {
         Resultado r = new Resultado();
         BibliotecaRepositorio repo = BibliotecaRepositorio.obtener(ctx);
@@ -47,6 +79,7 @@ public final class ImportadorLibros {
             String nombre = nombreDe(ctx, uri);
             File destino = null;
             try {
+                // 1. Verifica si el archivo es PDF o EPUB
                 TipoFormato fmt = detectarFormato(ctx, uri, nombre);
                 if (fmt == null) {
                     throw new IOException("solo se admiten archivos PDF y EPUB");
@@ -57,11 +90,13 @@ public final class ImportadorLibros {
                 libro.setMigradoPaginacion(true);
                 libro.setTamanoFuente(repo.obtenerPreferencias().getTamanoFuentePredeterminado());
 
+                // 2. Copia el archivo original al almacenamiento interno de la app usando el ID único del libro
                 destino = new File(Almacenamiento.dirLibros(),
                         libro.getId() + (fmt == TipoFormato.EPUB ? ".epub" : ".pdf"));
                 copiar(ctx, uri, destino);
                 libro.setRutaCopiaLocal(destino.getAbsolutePath());
 
+                // 3. Extrae metadatos y portada según el formato (PDF o EPUB)
                 if (fmt == TipoFormato.PDF) {
                     PdfParserServicio.MetadatosPdf meta = pdfParser.extraerMetadatos(ctx, destino, limpiarNombre(nombre));
                     libro.setTitulo(meta.titulo);
@@ -82,9 +117,11 @@ public final class ImportadorLibros {
                     libro.setRutaPortada(PortadaServicio.guardar(libro.getId(), portada));
                 }
 
+                // 4. Guarda el libro en la base de datos/repositorio local
                 repo.guardar(libro);
                 r.agregados++;
             } catch (Exception e) {
+                // Si algo falló, elimina el archivo copiado para no dejar basura en el almacenamiento
                 if (destino != null) {
                     //noinspection ResultOfMethodCallIgnored
                     destino.delete();
@@ -96,6 +133,15 @@ public final class ImportadorLibros {
         return r;
     }
 
+    /**
+     * Qué hace:
+     * Construye desde cero un pequeño archivo EPUB de prueba con dos capítulos en español,
+     * le genera una portada y lo guarda en la biblioteca para que el usuario pueda probar el lector.
+     *
+     * Qué necesita para funcionar:
+     * - {@code ctx}: contexto de Android para acceder a {@link BibliotecaRepositorio}.
+     * - {@link ZipOutputStream} de Java para empaquetar los archivos internos del EPUB y {@link PortadaServicio}.
+     */
     public static Libro crearEpubDeMuestra(Context ctx) throws IOException {
         BibliotecaRepositorio repo = BibliotecaRepositorio.obtener(ctx);
         Libro libro = new Libro();
@@ -104,6 +150,8 @@ public final class ImportadorLibros {
         libro.setTamanoFuente(repo.obtenerPreferencias().getTamanoFuentePredeterminado());
 
         File destino = new File(Almacenamiento.dirLibros(), libro.getId() + ".epub");
+        // Empaqueta en un ZIP los archivos mínimos obligatorios de un EPUB válido:
+        // mimetype, META-INF/container.xml, OEBPS/content.opf y los capítulos XHTML
         try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(destino))) {
             escribirZip(zos, "mimetype", "application/epub+zip");
             escribirZip(zos, "META-INF/container.xml",
@@ -156,32 +204,63 @@ public final class ImportadorLibros {
         return libro;
     }
 
+    /**
+     * Qué hace:
+     * Escribe un archivo de texto UTF-8 como una entrada dentro de un flujo ZIP abierto.
+     *
+     * Qué necesita para funcionar:
+     * - {@code zos}: flujo {@link ZipOutputStream} donde se está creando el EPUB.
+     * - {@code nombre}: ruta interna que tendrá el archivo dentro del ZIP.
+     * - {@code contenido}: texto que se escribirá dentro de esa entrada.
+     */
     private static void escribirZip(ZipOutputStream zos, String nombre, String contenido) throws IOException {
         zos.putNextEntry(new ZipEntry(nombre));
         zos.write(contenido.getBytes(StandardCharsets.UTF_8));
         zos.closeEntry();
     }
 
+    /**
+     * Qué hace:
+     * Convierte un arreglo de bytes de imagen en un {@link Bitmap} reducido de tamaño para
+     * evitar consumir demasiada memoria si la portada original es muy grande.
+     *
+     * Qué necesita para funcionar:
+     * - {@code datos}: los bytes crudos de la imagen de portada.
+     * - {@link BitmapFactory} de Android y la constante {@link PortadaServicio#ANCHO}.
+     */
     private static Bitmap decodificarEscalado(byte[] datos) {
         if (datos == null || datos.length == 0) {
             return null;
         }
+        // Paso 1: lee solo las dimensiones de la imagen sin cargarla completa en memoria RAM
         BitmapFactory.Options limites = new BitmapFactory.Options();
         limites.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(datos, 0, datos.length, limites);
         if (limites.outWidth <= 0) {
             return null;
         }
+        // Paso 2: calcula el factor de reducción (inSampleSize) y decodifica la imagen ya escalada
         BitmapFactory.Options op = new BitmapFactory.Options();
         op.inSampleSize = Math.max(1, limites.outWidth / (PortadaServicio.ANCHO * 2));
         return BitmapFactory.decodeByteArray(datos, 0, datos.length, op);
     }
 
+    /**
+     * Qué hace:
+     * Copia el contenido completo de un archivo elegido por el usuario ({@link Uri}) a un archivo
+     * local en el almacenamiento interno de la aplicación.
+     *
+     * Qué necesita para funcionar:
+     * - {@code ctx}: contexto de Android para abrir el flujo con {@code ContentResolver}.
+     * - {@code uri}: ubicación del archivo de origen.
+     * - {@code destino}: archivo {@link File} donde se guardará la copia.
+     */
     private static void copiar(Context ctx, Uri uri, File destino) throws IOException {
         InputStream in = ctx.getContentResolver().openInputStream(uri);
         if (in == null) {
             throw new IOException("no se pudo abrir el archivo");
         }
+        // Copia los datos en bloques de 64 KB para que sea rápido y use poca memoria
         try (InputStream entrada = in; FileOutputStream salida = new FileOutputStream(destino)) {
             byte[] buf = new byte[64 * 1024];
             int n;
@@ -191,11 +270,23 @@ public final class ImportadorLibros {
         }
     }
 
+    /**
+     * Qué hace:
+     * Averigua si el archivo elegido es un PDF o un EPUB usando tres comprobaciones en orden:
+     * por su extensión, por su tipo MIME y, si hace falta, leyendo los primeros 4 bytes del archivo.
+     *
+     * Qué necesita para funcionar:
+     * - {@code ctx}: contexto de Android para consultar tipo MIME y abrir el archivo.
+     * - {@code uri}: URI del archivo seleccionado.
+     * - {@code nombre}: nombre del archivo obtenido previamente.
+     */
     private static TipoFormato detectarFormato(Context ctx, Uri uri, String nombre) {
+        // 1. Intenta detectar por la extensión del nombre (.pdf o .epub)
         TipoFormato f = TipoFormato.desdeNombreArchivo(nombre);
         if (f != null) {
             return f;
         }
+        // 2. Intenta detectar por el tipo MIME reportado por Android
         String mime = ctx.getContentResolver().getType(uri);
         if ("application/pdf".equals(mime)) {
             return TipoFormato.PDF;
@@ -203,6 +294,8 @@ public final class ImportadorLibros {
         if ("application/epub+zip".equals(mime)) {
             return TipoFormato.EPUB;
         }
+        // 3. Intenta detectar leyendo la "firma mágica" (los primeros bytes):
+        // los PDF empiezan con "%PDF" y los EPUB (que son ZIP) empiezan con "PK"
         try (InputStream in = ctx.getContentResolver().openInputStream(uri)) {
             if (in != null) {
                 byte[] b = new byte[4];
@@ -220,6 +313,15 @@ public final class ImportadorLibros {
         return null;
     }
 
+    /**
+     * Qué hace:
+     * Obtiene el nombre legible del archivo a partir de su {@link Uri} (por ejemplo "mi_libro.epub").
+     * Si no puede consultarlo, toma el último segmento de la ruta o devuelve "libro".
+     *
+     * Qué necesita para funcionar:
+     * - {@code ctx}: contexto de Android para consultar {@code ContentResolver}.
+     * - {@code uri}: URI del archivo seleccionado.
+     */
     private static String nombreDe(Context ctx, Uri uri) {
         try (Cursor c = ctx.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
                 null, null, null)) {
@@ -235,6 +337,14 @@ public final class ImportadorLibros {
         return ultimo != null ? ultimo : "libro";
     }
 
+    /**
+     * Qué hace:
+     * Limpia el nombre de un archivo quitando la extensión ({@code .pdf} o {@code .epub}) y
+     * cambiando guiones bajos por espacios para usarlo como título de respaldo.
+     *
+     * Qué necesita para funcionar:
+     * - {@code nombre}: nombre original del archivo.
+     */
     private static String limpiarNombre(String nombre) {
         String s = nombre;
         String lower = s.toLowerCase(Locale.ROOT);

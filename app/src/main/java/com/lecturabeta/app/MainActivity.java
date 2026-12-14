@@ -51,28 +51,45 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Pantalla principal en Android con diseño idéntico a la versión de escritorio:
- * - Pantalla de carga animada de 4 segundos con el logo de la app
- * - Barra superior tipo cápsula con buscador, menú de filtro/orden e icono ⋮ de Ajustes
- * - Subtítulo limpio "X libros guardados"
- * - Cuadrícula adaptable de tarjetas (3 columnas en vertical) + tarjeta "Añadir PDF / EPUB"
- * - Panel lateral desplegable de Ajustes ("Temas de lectura" + "Favoritos")
+ * Pantalla principal de la aplicación LBiblioteca en Android.
+ *
+ * Qué hace:
+ * - Muestra una pantalla de carga animada de 4 segundos con el logo al iniciar la app.
+ * - Muestra una barra superior tipo cápsula con buscador, menú de filtro/orden y botón ⋮ de Ajustes.
+ * - Muestra un subtítulo con el total de libros guardados ("X libros guardados").
+ * - Dibuja una cuadrícula adaptable de tarjetas de libros (3 columnas en vertical, 4 o 5 en pantallas anchas)
+ *   más la tarjeta "Añadir PDF / EPUB" para importar archivos.
+ * - Incluye un panel lateral desplegable de Ajustes con "Temas de lectura" y lista de "Favoritos".
+ *
+ * Qué necesita para funcionar:
+ * - BibliotecaRepositorio para leer, guardar, filtrar y eliminar libros y preferencias.
+ * - La clase auxiliar Ui para colores, medidas en dp, iconos y fondos redondeados.
+ * - ImportadorLibros para importar archivos PDF/EPUB o crear el libro de muestra.
  */
 public class MainActivity extends Activity {
 
+    // Código numérico para identificar el resultado cuando el usuario elige archivos PDF/EPUB
     private static final int REQ_AGREGAR = 100;
+    // Bandera estática para mostrar la pantalla de carga solo la primera vez que se abre la app en esta sesión
     private static boolean splashMostradoEnSesion = false;
 
+    /** Opciones disponibles para filtrar qué libros se muestran en la cuadrícula. */
     private enum FiltroFormato { TODOS, EPUB, PDF, MEJOR_VALORADOS }
+    /** Opciones disponibles para ordenar la lista de libros mostrados. */
     private enum OrdenBiblioteca { RECIENTE, TITULO, PROGRESO, ESTRELLAS }
 
+    // Acceso a la base de datos/almacenamiento local de libros y preferencias
     private BibliotecaRepositorio repo;
+    // Campo de texto de la barra superior donde el usuario escribe para buscar
     private EditText campoBuscar;
+    // Botón del icono de filtro dentro de la barra de búsqueda (sirve de ancla para el menú emergente)
     private View btnFiltrar;
+    // Etiqueta debajo de la barra superior que indica cuántos libros hay guardados
     private TextView lblEstadoSub;
+    // Contenedor vertical donde se agregan las filas de tarjetas de la cuadrícula
     private LinearLayout contenedorFilasCuadricula;
 
-    // Panel lateral de Ajustes
+    // Vistas y estado del panel lateral desplegable de Ajustes
     private FrameLayout capaAjustes;
     private View fondoOscurecido;
     private LinearLayout panelAjustes;
@@ -80,32 +97,48 @@ public class MainActivity extends Activity {
     private int anchoPanelPx;
     private boolean panelAbierto = false;
 
-    // Toast propio estilo pill
+    // Mensaje flotante propio estilo cápsula verde en la parte inferior de la pantalla
     private TextView toastView;
+    // Acción programada que oculta el mensaje flotante automáticamente después de unos segundos
     private final Runnable ocultarToastRunnable = () -> {
         if (toastView != null) {
             toastView.setVisibility(View.GONE);
         }
     };
 
+    // Estado actual del filtro y del orden seleccionados por el usuario
     private FiltroFormato filtroActual = FiltroFormato.TODOS;
     private OrdenBiblioteca ordenActual = OrdenBiblioteca.RECIENTE;
 
+    // Hilo secundario único para tareas pesadas (importar libros, crear muestra) sin congelar la pantalla
     private final ExecutorService hilo = Executors.newSingleThreadExecutor();
+    // Manejador conectado al hilo principal de Android para actualizar vistas y lanzar animaciones/temporizadores
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    // Caché en memoria para portadas de libros (usa hasta 1/12 de la memoria máxima) para evitar releer imágenes del disco
     private final LruCache<String, Bitmap> cachePortadas =
             new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 12)) {
+                /**
+                 * Qué hace: Informa a la caché cuántos bytes ocupa cada imagen de portada guardada.
+                 * Qué necesita: La clave (ruta del archivo) y el Bitmap cargado.
+                 */
                 @Override
                 protected int sizeOf(String clave, Bitmap b) {
                     return b.getByteCount();
                 }
             };
 
+    /**
+     * Qué hace: Se ejecuta al crear la pantalla principal. Inicializa el repositorio, decide si mostrar
+     * la pantalla de carga inicial, construye toda la interfaz y carga los libros guardados.
+     * Qué necesita: El parámetro estado (Bundle que entrega Android; es null si es una apertura nueva)
+     * y el repositorio BibliotecaRepositorio.
+     */
     @Override
     protected void onCreate(Bundle estado) {
         super.onCreate(estado);
         repo = BibliotecaRepositorio.obtener(this);
 
+        // Solo muestra el splash si la actividad no fue recreada por rotación y aún no se mostró en esta sesión
         boolean mostrarSplash = (estado == null && !splashMostradoEnSesion);
         splashMostradoEnSesion = true;
 
@@ -113,6 +146,11 @@ public class MainActivity extends Activity {
         refrescar();
     }
 
+    /**
+     * Qué hace: Se ejecuta cada vez que el usuario vuelve a esta pantalla (por ejemplo, al salir del lector).
+     * Actualiza la lista de libros, el progreso leído y, si el panel de Ajustes está abierto, lo redibuja.
+     * Qué necesita: Que repo y las vistas principales ya estén inicializados.
+     */
     @Override
     protected void onResume() {
         super.onResume();
@@ -122,6 +160,11 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Qué hace: Responde cuando cambia la orientación o tamaño de pantalla (por ejemplo, girar el teléfono).
+     * Recalcula el ancho del panel lateral y vuelve a acomodar la cuadrícula de libros.
+     * Qué necesita: El objeto newConfig de Android y uiHandler para redibujar una vez aplicado el nuevo tamaño.
+     */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
@@ -134,6 +177,11 @@ public class MainActivity extends Activity {
         });
     }
 
+    /**
+     * Qué hace: Intercepta el botón "Atrás" del teléfono. Si el panel lateral de Ajustes está abierto,
+     * primero lo cierra en lugar de salir de la aplicación.
+     * Qué necesita: La bandera panelAbierto para saber si el menú lateral está visible.
+     */
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
@@ -144,6 +192,11 @@ public class MainActivity extends Activity {
         super.onBackPressed();
     }
 
+    /**
+     * Qué hace: Se ejecuta al cerrar definitivamente la pantalla y detiene el hilo secundario de trabajo
+     * para liberar recursos.
+     * Qué necesita: La instancia hilo (ExecutorService).
+     */
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -152,6 +205,13 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------- Construcción UI
 
+    /**
+     * Qué hace: Construye por código toda la estructura visual de la pantalla principal apilando 4 capas:
+     * 1) Biblioteca (barra superior + cuadrícula con scroll), 2) Panel lateral de Ajustes,
+     * 3) Toast flotante inferior y 4) Pantalla de carga inicial (si corresponde).
+     * Qué necesita: El parámetro incluirSplash (true para añadir la pantalla de carga encima de todo)
+     * y los métodos constructores de cada sección.
+     */
     private View construirUi(boolean incluirSplash) {
         FrameLayout raiz = new FrameLayout(this);
         raiz.setBackgroundColor(Ui.FONDO_PRINCIPAL);
@@ -200,9 +260,16 @@ public class MainActivity extends Activity {
         return raiz;
     }
 
+    /**
+     * Qué hace: Crea la pantalla de bienvenida/carga de 4 segundos con el logo redondeado,
+     * el nombre de la app, una barra de progreso verde animada y un desvanecimiento suave al final.
+     * Qué necesita: El recurso de imagen R.drawable.splash_logo, la clase Ui y uiHandler para
+     * programar el desvanecimiento tras 3.7 segundos.
+     */
     private View crearPantallaCarga4Segundos() {
         final FrameLayout splash = new FrameLayout(this);
         splash.setBackgroundColor(Color.parseColor("#0D1523"));
+        // clickable = true evita que los toques traspasen a la biblioteca mientras carga
         splash.setClickable(true);
 
         LinearLayout centro = new LinearLayout(this);
@@ -210,6 +277,7 @@ public class MainActivity extends Activity {
         centro.setGravity(Gravity.CENTER);
         centro.setPadding(Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24));
 
+        // Logo centrado con esquinas redondeadas mediante ViewOutlineProvider
         int tamLogo = Ui.dp(this, 210);
         final int radioLogo = Ui.dp(this, 36);
         ImageView logo = new ImageView(this);
@@ -254,6 +322,7 @@ public class MainActivity extends Activity {
         splash.addView(centro, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
+        // Animación de la barra: crece del 8% al 100% de ancho de forma continua durante 3.7 segundos
         ValueAnimator anim = ValueAnimator.ofFloat(0.08f, 1.0f);
         anim.setDuration(3700);
         anim.addUpdateListener(a -> {
@@ -264,6 +333,7 @@ public class MainActivity extends Activity {
         });
         anim.start();
 
+        // Al cumplirse los 3.7 segundos, desvanece la pantalla de carga durante 0.3 s y la oculta (4 s en total)
         uiHandler.postDelayed(() -> splash.animate()
                 .alpha(0f)
                 .setDuration(300)
@@ -278,6 +348,14 @@ public class MainActivity extends Activity {
         return splash;
     }
 
+    /**
+     * Qué hace: Construye la barra superior de la biblioteca con:
+     * - Cápsula de búsqueda (lupa, campo de texto en vivo y botón de filtro/orden).
+     * - Botón de tres puntos (⋮) para abrir el panel lateral de Ajustes.
+     * - Subtítulo inferior con la cantidad de libros guardados.
+     * Qué necesita: Los campos campoBuscar, btnFiltrar y lblEstadoSub para guardar las referencias
+     * y actualizarlas luego, además de los métodos renderizarCuadricula(), mostrarMenuFiltro() y abrirPanelAjustes().
+     */
     private View crearBarraSuperior() {
         LinearLayout contenedor = new LinearLayout(this);
         contenedor.setOrientation(LinearLayout.VERTICAL);
@@ -305,6 +383,7 @@ public class MainActivity extends Activity {
         campoBuscar.setHintTextColor(Ui.TEXTO_ATENUADO);
         campoBuscar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         campoBuscar.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 6), Ui.dp(this, 6));
+        // Escucha cada cambio de texto para filtrar la cuadrícula en tiempo real mientras se escribe
         campoBuscar.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
@@ -347,6 +426,11 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------- Cuadrícula de libros
 
+    /**
+     * Qué hace: Actualiza el texto de ayuda del buscador, el contador de libros guardados
+     * y vuelve a dibujar toda la cuadrícula de tarjetas.
+     * Qué necesita: El repositorio repo y las vistas campoBuscar y lblEstadoSub ya creadas.
+     */
     private void refrescar() {
         int total = repo.obtenerLibros().size();
         campoBuscar.setHint("Buscar en " + total + (total == 1 ? " libro..." : " libros..."));
@@ -354,13 +438,22 @@ public class MainActivity extends Activity {
         renderizarCuadricula();
     }
 
+    /**
+     * Qué hace: Borra las filas anteriores y dibuja la cuadrícula de libros según el ancho de pantalla
+     * (3 columnas en teléfono vertical, 4 en pantallas medianas y 5 en tablets/horizontal),
+     * agregando al final la tarjeta "Añadir PDF / EPUB" y, si no hay libros, el banner de bienvenida.
+     * Qué necesita: contenedorFilasCuadricula, las métricas de pantalla de Android, los libros
+     * devueltos por obtenerLibrosFiltradosYOrdenados() y repo para verificar si la biblioteca está vacía.
+     */
     private void renderizarCuadricula() {
         contenedorFilasCuadricula.removeAllViews();
 
+        // Calcula cuántas columnas caben según el ancho real de la pantalla convertido a dp
         int anchoPantallaPx = getResources().getDisplayMetrics().widthPixels;
         float anchoDp = anchoPantallaPx / getResources().getDisplayMetrics().density;
         int columnas = anchoDp < 520f ? 3 : (anchoDp < 780f ? 4 : 5);
 
+        // Calcula el ancho exacto de cada tarjeta restando márgenes laterales y espacios entre columnas
         int paddingHorizontal = Ui.dp(this, 24);
         int hgap = Ui.dp(this, 10);
         int vgap = Ui.dp(this, 14);
@@ -373,6 +466,7 @@ public class MainActivity extends Activity {
         // Tarjeta "Añadir PDF / EPUB" con la misma forma de libro
         tarjetas.add(crearTarjetaAgregar(anchoTarjetaPx));
 
+        // Agrupa las tarjetas en filas horizontales del tamaño indicado por "columnas"
         LinearLayout filaActual = null;
         for (int i = 0; i < tarjetas.size(); i++) {
             if (i % columnas == 0) {
@@ -393,6 +487,7 @@ public class MainActivity extends Activity {
             filaActual.addView(tarjetas.get(i), lpItem);
         }
 
+        // Si el usuario aún no tiene ningún libro, muestra la tarjeta de bienvenida con libro de muestra
         if (repo.obtenerLibros().isEmpty()) {
             LinearLayout.LayoutParams lpBienvenida = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -401,12 +496,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Qué hace: Construye la tarjeta visual de un libro con su portada redondeada, botón de favorito (corazón),
+     * etiqueta de formato (EPUB/PDF), título, porcentaje de lectura y selector interactivo de 5 estrellas.
+     * También configura el toque normal para abrir el libro y la pulsación larga para mostrar opciones.
+     * Qué necesita: El objeto libro con sus datos, el ancho anchoTarjetaPx en píxeles, repo para guardar
+     * cambios de favorito/calificación y cargarPortada() para mostrar la imagen.
+     */
     private View crearTarjetaLibro(final Libro libro, int anchoTarjetaPx) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         int pad = Ui.dp(this, 4);
         card.setPadding(pad, pad, pad, pad);
 
+        // Proporción vertical clásica de portada de libro (alto = 1.48 veces el ancho)
         int anchoPortada = Math.max(Ui.dp(this, 80), anchoTarjetaPx - pad * 2);
         int altoPortada = Math.round(anchoPortada * 1.48f);
         final int radioPortada = Ui.dp(this, 8);
@@ -414,6 +517,7 @@ public class MainActivity extends Activity {
         FrameLayout contenedorPortada = new FrameLayout(this);
         contenedorPortada.setBackground(Ui.cajaRedondeada(
                 Ui.SUPERFICIE, radioPortada, Ui.BORDE_SUTIL, Ui.dp(this, 1)));
+        // Recorta la imagen de portada para que respete las esquinas redondeadas del contenedor
         contenedorPortada.setClipToOutline(true);
         contenedorPortada.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -504,10 +608,12 @@ public class MainActivity extends Activity {
         lpEst.topMargin = Ui.dp(this, 3);
         card.addView(filaEstrellas, lpEst);
 
+        // Al tocar la portada o el título se abre el lector
         View.OnClickListener abrirClick = v -> abrirLibro(libro);
         contenedorPortada.setOnClickListener(abrirClick);
         titulo.setOnClickListener(abrirClick);
 
+        // Al mantener presionada la tarjeta se abre el menú de opciones (Abrir / Eliminar)
         View.OnLongClickListener menuLargo = v -> {
             mostrarOpcionesLibro(libro);
             return true;
@@ -518,6 +624,12 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    /**
+     * Qué hace: Crea la tarjeta con borde punteado e icono "+" ("Añadir PDF / EPUB") que aparece al final
+     * de la cuadrícula y abre el selector de archivos del teléfono al tocarla.
+     * Qué necesita: anchoTarjetaPx para mantener exactamente las mismas dimensiones que las portadas de libros,
+     * y el método elegirArchivos().
+     */
     private View crearTarjetaAgregar(int anchoTarjetaPx) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -547,6 +659,11 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    /**
+     * Qué hace: Crea un recuadro de bienvenida que solo se muestra cuando la biblioteca está vacía,
+     * explicando cómo añadir libros y ofreciendo un botón para generar un EPUB de muestra.
+     * Qué necesita: La clase Ui para estilos y el método cargarLibroDeMuestra().
+     */
     private View crearBannerBienvenida() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -576,6 +693,12 @@ public class MainActivity extends Activity {
         return box;
     }
 
+    /**
+     * Qué hace: Crea una fila reutilizable de 5 estrellas clicables (de 1 a 5). Cuando el usuario toca
+     * una estrella, se pintan todas hasta esa posición y se notifica la nueva calificación.
+     * Qué necesita: El contexto ctx, la calificacionInicial (0 a 5), el tamaño del icono en dp (tamIconoDp)
+     * y el callback alCambiar que recibe el nuevo puntaje elegido.
+     */
     public static LinearLayout crearSelectorEstrellas(Context ctx, int calificacionInicial,
                                                       int tamIconoDp,
                                                       final java.util.function.IntConsumer alCambiar) {
@@ -583,6 +706,7 @@ public class MainActivity extends Activity {
         fila.setOrientation(LinearLayout.HORIZONTAL);
         fila.setGravity(Gravity.CENTER_VERTICAL);
 
+        // Arreglo con las 5 vistas de estrella para poder repintarlas al instante al tocar cualquiera
         final View[] vistas = new View[5];
         int px = Ui.dp(ctx, tamIconoDp);
         int sep = Ui.dp(ctx, 2);
@@ -594,6 +718,7 @@ public class MainActivity extends Activity {
             if (i > 0) {
                 lp.leftMargin = sep;
             }
+            // Cada estrella actualiza el dibujo de las 5 y avisa al llamador con su número (1..5)
             estrella.setOnClickListener(v -> {
                 pintarEstrellas(vistas, valor);
                 if (alCambiar != null) {
@@ -607,11 +732,20 @@ public class MainActivity extends Activity {
         return fila;
     }
 
+    /**
+     * Qué hace: Atajo interno para crear el selector de 5 estrellas usando esta propia Activity como contexto.
+     * Qué necesita: La calificación inicial, el tamaño en dp y la acción alCambiar.
+     */
     private LinearLayout crearSelectorEstrellas(int calInicial, int tamIconoDp,
                                                 java.util.function.IntConsumer alCambiar) {
         return crearSelectorEstrellas(this, calInicial, tamIconoDp, alCambiar);
     }
 
+    /**
+     * Qué hace: Actualiza el dibujo de las 5 estrellas: pinta rellenas y doradas las primeras "activas",
+     * y con borde gris las restantes.
+     * Qué necesita: El arreglo vistas con las 5 estrellas y el número activas (0 a 5).
+     */
     private static void pintarEstrellas(View[] vistas, int activas) {
         for (int i = 0; i < vistas.length; i++) {
             boolean llena = (i + 1) <= activas;
@@ -621,6 +755,11 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Qué hace: Cambia el icono del botón de favorito entre corazón relleno (rojo/favorito)
+     * y corazón solo con borde (no favorito).
+     * Qué necesita: La vista del icono y el booleano favorito.
+     */
     private void actualizarIconoCorazon(View vista, boolean favorito) {
         vista.setBackground(Ui.iconoDrawable(
                 favorito ? Ui.TipoIcono.CORAZON_LLENO : Ui.TipoIcono.CORAZON_BORDE,
@@ -629,6 +768,12 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------- Menú de filtro / orden
 
+    /**
+     * Qué hace: Abre un menú emergente (PopupMenu) anclado al botón de filtro para elegir qué libros mostrar
+     * (Todos, EPUB, PDF o 4★ o más) y cómo ordenarlos (Reciente, Título, Progreso o Calificación).
+     * Al seleccionar una opción, actualiza el estado y redibuja la cuadrícula.
+     * Qué necesita: La vista ancla btnFiltrar, los estados filtroActual y ordenActual, y renderizarCuadricula().
+     */
     private void mostrarMenuFiltro() {
         PopupMenu popup = new PopupMenu(this, btnFiltrar);
         popup.getMenu().add(0, 1, 0, marca(filtroActual == FiltroFormato.TODOS) + "Todos los formatos");
@@ -658,14 +803,24 @@ public class MainActivity extends Activity {
         popup.show();
     }
 
+    /**
+     * Qué hace: Devuelve una palomita ("✓  ") si la opción está seleccionada o espacios para alinear el texto.
+     * Qué necesita: El booleano activo.
+     */
     private String marca(boolean activo) {
         return activo ? "✓  " : "    ";
     }
 
+    /**
+     * Qué hace: Toma todos los libros del repositorio, descarta los que no cumplen con el filtro activo
+     * ni con el texto escrito en el buscador (por título o autor), y ordena el resultado según ordenActual.
+     * Qué necesita: repo, campoBuscar, filtroActual y ordenActual.
+     */
     private List<Libro> obtenerLibrosFiltradosYOrdenados() {
         String consulta = campoBuscar != null
                 ? campoBuscar.getText().toString().trim().toLowerCase(Locale.ROOT)
                 : "";
+        // Paso 1: Filtrado por formato, calificación mínima y texto de búsqueda
         List<Libro> res = new ArrayList<>();
         for (Libro l : repo.obtenerLibros()) {
             if (filtroActual == FiltroFormato.EPUB && l.getFormato() != TipoFormato.EPUB) continue;
@@ -679,6 +834,7 @@ public class MainActivity extends Activity {
             res.add(l);
         }
 
+        // Paso 2: Ordenamiento de la lista resultante según el criterio seleccionado
         Collections.sort(res, new Comparator<Libro>() {
             @Override
             public int compare(Libro a, Libro b) {
@@ -695,10 +851,17 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------- Panel lateral Ajustes
 
+    /**
+     * Qué hace: Crea la estructura base del panel lateral derecho de Ajustes (oculto inicialmente):
+     * un fondo oscuro semitransparente que cierra el panel al tocarlo, el encabezado con el botón "X"
+     * y un área desplazable donde luego se insertan los Temas de lectura y los Favoritos.
+     * Qué necesita: Los campos capaAjustes, fondoOscurecido, panelAjustes, contenidoAjustes y ajustarAnchoPanel().
+     */
     private void construirPanelAjustes() {
         capaAjustes = new FrameLayout(this);
         capaAjustes.setVisibility(View.GONE);
 
+        // Fondo oscuro detrás del panel: si el usuario toca fuera del panel, este se cierra
         fondoOscurecido = new View(this);
         fondoOscurecido.setBackgroundColor(Color.argb(145, 0, 0, 0));
         fondoOscurecido.setOnClickListener(v -> cerrarPanelAjustes());
@@ -708,6 +871,7 @@ public class MainActivity extends Activity {
         panelAjustes = new LinearLayout(this);
         panelAjustes.setOrientation(LinearLayout.VERTICAL);
         panelAjustes.setBackgroundColor(Ui.PANEL_AJUSTES);
+        // clickable = true impide que los toques dentro del panel lleguen al fondoOscurecido y lo cierren
         panelAjustes.setClickable(true);
         panelAjustes.setElevation(Ui.dp(this, 16));
 
@@ -752,6 +916,11 @@ public class MainActivity extends Activity {
         capaAjustes.addView(panelAjustes, lpPanel);
     }
 
+    /**
+     * Qué hace: Calcula y aplica el ancho del panel lateral de Ajustes (86% del ancho de pantalla,
+     * limitado entre 260 dp y 360 dp para que se vea bien tanto en teléfonos pequeños como en tablets).
+     * Qué necesita: Las métricas de pantalla de Android, anchoPanelPx y panelAjustes.
+     */
     private void ajustarAnchoPanel() {
         int wPantalla = getResources().getDisplayMetrics().widthPixels;
         anchoPanelPx = Math.min(Ui.dp(this, 360), Math.max(Ui.dp(this, 260), Math.round(wPantalla * 0.86f)));
@@ -761,20 +930,32 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Qué hace: Abre el panel lateral de Ajustes con una animación suave de entrada desde el borde derecho
+     * mientras oscurece gradualmente el fondo (250 ms).
+     * Qué necesita: panelAbierto, capaAjustes, fondoOscurecido, panelAjustes y anchoPanelPx.
+     */
     private void abrirPanelAjustes() {
         if (panelAbierto) return;
         panelAbierto = true;
         ajustarAnchoPanel();
         reconstruirContenidoAjustes();
 
+        // Posiciona el panel fuera de la pantalla (a la derecha) y transparente el fondo antes de animar
         capaAjustes.setVisibility(View.VISIBLE);
         fondoOscurecido.setAlpha(0f);
         panelAjustes.setTranslationX(anchoPanelPx);
 
+        // Desliza el panel hacia adentro (translationX = 0) y aparece el fondo oscuro
         fondoOscurecido.animate().alpha(1f).setDuration(250).setListener(null).start();
         panelAjustes.animate().translationX(0f).setDuration(250).setListener(null).start();
     }
 
+    /**
+     * Qué hace: Cierra el panel lateral deslizándolo nuevamente hacia la derecha y aclarando el fondo (210 ms);
+     * cuando la animación termina, oculta toda la capa para no bloquear toques en la biblioteca.
+     * Qué necesita: panelAbierto, fondoOscurecido, panelAjustes, anchoPanelPx y capaAjustes.
+     */
     private void cerrarPanelAjustes() {
         if (!panelAbierto) return;
         panelAbierto = false;
@@ -783,6 +964,7 @@ public class MainActivity extends Activity {
                 .setListener(new AnimatorListenerAdapter() {
                     @Override
                     public void onAnimationEnd(Animator animation) {
+                        // Verifica que no se haya vuelto a abrir durante la animación antes de ocultarlo
                         if (!panelAbierto) {
                             capaAjustes.setVisibility(View.GONE);
                         }
@@ -790,6 +972,11 @@ public class MainActivity extends Activity {
                 }).start();
     }
 
+    /**
+     * Qué hace: Vacía y vuelve a construir todo el interior del panel de Ajustes:
+     * primero la sección "Temas de lectura", luego una línea divisoria y finalmente "Favoritos".
+     * Qué necesita: contenidoAjustes, crearSeccionTemasLectura() y crearSeccionFavoritos().
+     */
     private void reconstruirContenidoAjustes() {
         contenidoAjustes.removeAllViews();
 
@@ -806,6 +993,12 @@ public class MainActivity extends Activity {
         contenidoAjustes.addView(crearSeccionFavoritos());
     }
 
+    /**
+     * Qué hace: Construye la sección "Temas de lectura" del panel lateral:
+     * 4 tarjetas de colores en 2 filas, botones A− y A+ para ajustar el tamaño global de letra (12 a 28 px)
+     * y un recuadro de vista previa en vivo que muestra cómo se verá el texto al leer.
+     * Qué necesita: repo para leer y guardar PreferenciasLector, anchoPanelPx y crearTarjetaTema().
+     */
     private View crearSeccionTemasLectura() {
         final PreferenciasLector prefs = repo.obtenerPreferencias();
         String temaActual = prefs.getFondoLecturaHex();
@@ -827,6 +1020,7 @@ public class MainActivity extends Activity {
         desc.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 10));
         sec.addView(desc);
 
+        // Calcula el ancho de cada tarjeta para que quepan exactamente 2 por fila dentro del panel
         int gap = Ui.dp(this, 10);
         int anchoTarjetaTema = (anchoPanelPx - Ui.dp(this, 36) - gap) / 2;
 
@@ -906,6 +1100,12 @@ public class MainActivity extends Activity {
         return sec;
     }
 
+    /**
+     * Qué hace: Crea una tarjeta de vista previa para un tema de lectura individual (muestra "Aa" con los colores
+     * del tema, una palomita verde si está activo y su nombre). Al tocarla guarda el tema elegido.
+     * Qué necesita: El nombre visible, el color hexadecimal fondoHex, el temaActual para saber si está seleccionado,
+     * el anchoPx y el objeto prefs para guardar el cambio en repo.
+     */
     private View crearTarjetaTema(final String nombre, final String fondoHex, String temaActual,
                                   int anchoPx, final PreferenciasLector prefs) {
         boolean sel = fondoHex.equalsIgnoreCase(temaActual);
@@ -957,6 +1157,11 @@ public class MainActivity extends Activity {
         return box;
     }
 
+    /**
+     * Qué hace: Construye la sección "Favoritos" del panel lateral, mostrando cuántos libros favoritos hay
+     * y listando cada uno; si no hay ninguno, muestra un mensaje indicando cómo agregar favoritos.
+     * Qué necesita: repo.obtenerFavoritos() y crearFilaFavorito().
+     */
     private View crearSeccionFavoritos() {
         List<Libro> favoritos = repo.obtenerFavoritos();
 
@@ -1002,6 +1207,11 @@ public class MainActivity extends Activity {
         return sec;
     }
 
+    /**
+     * Qué hace: Construye una fila compacta para un libro dentro de la lista de Favoritos, con su miniatura
+     * redondeada, título, autor, progreso leído, un botón de corazón para quitarlo de favoritos y clic para abrirlo.
+     * Qué necesita: El objeto libro, cargarPortada(), repo para quitar el favorito y abrirLibro().
+     */
     private View crearFilaFavorito(final Libro libro) {
         LinearLayout fila = new LinearLayout(this);
         fila.setOrientation(LinearLayout.HORIZONTAL);
@@ -1010,6 +1220,7 @@ public class MainActivity extends Activity {
         fila.setPadding(p, p, p, p);
         fila.setBackground(Ui.cajaRedondeada(Ui.SUPERFICIE, Ui.dp(this, 10), 0, 0));
 
+        // Miniatura de portada con esquinas redondeadas
         final int radMini = Ui.dp(this, 6);
         ImageView mini = new ImageView(this);
         mini.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1047,6 +1258,7 @@ public class MainActivity extends Activity {
 
         fila.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        // Botón para quitar de favoritos y refrescar tanto el panel como la cuadrícula principal
         FrameLayout btnQuitar = new FrameLayout(this);
         btnQuitar.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
         btnQuitar.addView(Ui.crearVistaIcono(this, Ui.TipoIcono.CORAZON_LLENO, 18, Ui.CORAZON_FAVORITO));
@@ -1067,6 +1279,11 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------- Acciones de libros
 
+    /**
+     * Qué hace: Comprueba que el archivo local del libro exista y abre la pantalla de lectura (LectorActivity)
+     * pasándole el identificador del libro. Si falta el archivo, avisa al usuario con un Toast.
+     * Qué necesita: El objeto libro (con su rutaCopiaLocal e id) y la clase LectorActivity.
+     */
     private void abrirLibro(Libro libro) {
         if (libro.getRutaCopiaLocal() == null || !new File(libro.getRutaCopiaLocal()).exists()) {
             Toast.makeText(this, "No se encontró el archivo del libro.", Toast.LENGTH_LONG).show();
@@ -1077,6 +1294,11 @@ public class MainActivity extends Activity {
         startActivity(i);
     }
 
+    /**
+     * Qué hace: Muestra un cuadro de diálogo con acciones rápidas para un libro (Abrir lectura o Quitar de la biblioteca)
+     * cuando el usuario mantiene presionada su tarjeta.
+     * Qué necesita: El objeto libro, abrirLibro() y confirmarEliminar().
+     */
     private void mostrarOpcionesLibro(final Libro libro) {
         String[] opciones = {"Abrir lectura", "Quitar de la biblioteca"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -1091,6 +1313,11 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /**
+     * Qué hace: Muestra un diálogo de confirmación antes de borrar un libro junto con sus subrayados,
+     * notas y copia local. Si el usuario confirma, lo elimina del repositorio y refresca la pantalla.
+     * Qué necesita: El objeto libro, repo.eliminar(), refrescar() y mostrarToast().
+     */
     private void confirmarEliminar(final Libro libro) {
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Quitar libro")
@@ -1104,7 +1331,13 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /**
+     * Qué hace: Abre el selector de archivos nativo de Android permitiendo elegir uno o varios documentos
+     * en formato PDF o EPUB. El resultado llega luego al método onActivityResult().
+     * Qué necesita: La constante REQ_AGREGAR para identificar la respuesta al regresar del selector.
+     */
     private void elegirArchivos() {
+        // ACTION_OPEN_DOCUMENT abre el explorador oficial de Android con permisos de lectura seguros
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
@@ -1113,6 +1346,12 @@ public class MainActivity extends Activity {
         startActivityForResult(i, REQ_AGREGAR);
     }
 
+    /**
+     * Qué hace: Genera e importa un libro EPUB de ejemplo en segundo plano para que el usuario pueda probar
+     * la app de inmediato, y luego actualiza la pantalla principal.
+     * Qué necesita: El hilo secundario hilo, ImportadorLibros.crearEpubDeMuestra() y uiHandler para
+     * refrescar la interfaz al terminar.
+     */
     private void cargarLibroDeMuestra() {
         mostrarToast("Preparando libro EPUB de muestra...");
         hilo.execute(() -> {
@@ -1128,12 +1367,20 @@ public class MainActivity extends Activity {
         });
     }
 
+    /**
+     * Qué hace: Recibe los archivos elegidos por el usuario en el selector de Android (ya sea uno solo o varios),
+     * los importa en segundo plano usando ImportadorLibros y al terminar actualiza la biblioteca o muestra
+     * un diálogo con los archivos que no pudieron importarse.
+     * Qué necesita: requestCode (debe coincidir con REQ_AGREGAR), resultCode, data (Intent con las URIs),
+     * hilo secundario, ImportadorLibros.importar() y uiHandler.
+     */
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_AGREGAR || resultCode != RESULT_OK || data == null) {
             return;
         }
+        // Recolecta las URIs: si se eligieron varios archivos vienen en ClipData; si fue uno solo, en data.getData()
         final List<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null) {
             for (int k = 0; k < data.getClipData().getItemCount(); k++) {
@@ -1146,8 +1393,10 @@ public class MainActivity extends Activity {
             return;
         }
         mostrarToast("Importando " + uris.size() + (uris.size() == 1 ? " libro..." : " libros..."));
+        // Copia y procesa los archivos en segundo plano para no trabar la pantalla
         hilo.execute(() -> {
             final ImportadorLibros.Resultado r = ImportadorLibros.importar(getApplicationContext(), uris);
+            // Vuelve al hilo principal para actualizar la cuadrícula y mostrar el resultado
             uiHandler.post(() -> {
                 refrescar();
                 if (r.errores.isEmpty()) {
@@ -1165,6 +1414,11 @@ public class MainActivity extends Activity {
         });
     }
 
+    /**
+     * Qué hace: Carga la imagen de portada de un libro buscando primero en la caché en memoria (cachePortadas);
+     * si aún no está en caché, la lee del archivo en disco y la guarda para futuros usos.
+     * Qué necesita: La ruta del archivo de imagen en almacenamiento local y cachePortadas.
+     */
     private Bitmap cargarPortada(String ruta) {
         if (ruta == null) return null;
         Bitmap b = cachePortadas.get(ruta);
@@ -1177,6 +1431,11 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /**
+     * Qué hace: Muestra un aviso breve en el mensaje flotante verde (toastView) en la parte inferior
+     * y programa su ocultamiento automático después de 2.4 segundos.
+     * Qué necesita: El texto mensaje, la vista toastView, uiHandler y ocultarToastRunnable.
+     */
     private void mostrarToast(String mensaje) {
         if (toastView == null) return;
         uiHandler.removeCallbacks(ocultarToastRunnable);

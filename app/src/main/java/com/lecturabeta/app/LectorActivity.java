@@ -59,18 +59,30 @@ import java.util.concurrent.Executors;
  *   (sin botones Capítulos, A-, A+ ni Claro/Oscuro, que viven en el menú lateral de Ajustes)
  * - Barra contextual flotante al mantener pulsado texto con subrayado verde prioritario, resaltado, ondulado,
  *   notas vinculadas, copiar, borrar, marcador y búsqueda.
+ *
+ * Qué hace:
+ *   Es la pantalla principal donde el usuario lee un libro (EPUB o PDF), pasa páginas,
+ *   subraya texto, guarda notas o marcadores, busca palabras y cambia entre vista de texto
+ *   y vista original de PDF.
+ * Qué necesita para funcionar:
+ *   Recibe el identificador del libro ("libroId") en el Intent, accede al repositorio
+ *   BibliotecaRepositorio para cargar datos y preferencias, y usa los servicios de lectura
+ *   y paginación junto con las vistas personalizadas PaginaLecturaView y BarraContextualView.
  */
 public class LectorActivity extends Activity {
 
+    // Datos principales del libro actual y acceso a la base de datos local
     private BibliotecaRepositorio repo;
     private Libro libro;
     private ContenidoLibro contenido;
     private DatosAnotacionLibro datosAnotacion;
 
+    // Servicios encargados de leer archivos EPUB/PDF y dividir el texto en páginas
     private final EpubParserServicio epubParser = new EpubParserServicio();
     private final PdfParserServicio pdfParser = new PdfParserServicio();
     private final PaginadorAndroid paginador = new PaginadorAndroid();
 
+    // Vistas que componen la pantalla del lector (barras, textos, lienzo y controles)
     private FrameLayout raiz;
     private LinearLayout barraSuperior;
     private LinearLayout barraInferior;
@@ -88,10 +100,12 @@ public class LectorActivity extends Activity {
     private ProgressBar cargando;
     private TextView toastView;
 
+    // Estado de la paginación: lista de páginas generadas y página actual en texto o PDF
     private List<PaginaPaginada> paginas = Collections.emptyList();
     private int indicePaginaActual = 0;
     private int indicePaginaPdfOriginal = 0;
 
+    // Estado de la interacción actual (texto seleccionado, resultado buscado, HUD y tamaño de pantalla)
     private SeleccionTexto seleccionActiva;
     private int busquedaResaltadaIni = -1;
     private int busquedaResaltadaFin = -1;
@@ -100,12 +114,23 @@ public class LectorActivity extends Activity {
     private int ultimoAnchoPaginado = -1;
     private int ultimoAltoPaginado = -1;
 
+    // Hilo secundario para tareas pesadas (leer archivos o renderizar PDF) y puente al hilo visual
     private final ExecutorService hilo = Executors.newSingleThreadExecutor();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    // Tarea programada para ocultar automáticamente el mensaje flotante (toast)
     private final Runnable ocultarToastRunnable = () -> {
         if (toastView != null) toastView.setVisibility(View.GONE);
     };
 
+    /**
+     * Qué hace:
+     *   Inicializa la pantalla del lector al abrir un libro: valida que el archivo exista,
+     *   carga sus anotaciones, construye la interfaz, aplica el tema visual y lanza la carga
+     *   del contenido en segundo plano.
+     * Qué necesita para funcionar:
+     *   El estado guardado de Android (Bundle), el extra "libroId" en el Intent y que el
+     *   archivo local del libro exista en el almacenamiento.
+     */
     @Override
     protected void onCreate(Bundle estado) {
         super.onCreate(estado);
@@ -129,6 +154,14 @@ public class LectorActivity extends Activity {
         cargarContenidoAsync();
     }
 
+    /**
+     * Qué hace:
+     *   Se ejecuta cada vez que el usuario vuelve a esta pantalla. Reaplica el tema visual
+     *   y fuerza una repaginación por si cambió el tamaño de letra o el tema en Ajustes.
+     * Qué necesita para funcionar:
+     *   El repositorio con las preferencias actualizadas y, si el contenido ya está cargado
+     *   en modo texto, la vista paginaView lista para recalcular páginas.
+     */
     @Override
     protected void onResume() {
         super.onResume();
@@ -139,6 +172,13 @@ public class LectorActivity extends Activity {
         }
     }
 
+    /**
+     * Qué hace:
+     *   Guarda el progreso actual del libro en el repositorio cuando la pantalla pasa a
+     *   segundo plano o el usuario cambia de aplicación.
+     * Qué necesita para funcionar:
+     *   Que el objeto libro esté cargado y el repositorio repo inicializado.
+     */
     @Override
     protected void onPause() {
         super.onPause();
@@ -147,15 +187,31 @@ public class LectorActivity extends Activity {
         }
     }
 
+    /**
+     * Qué hace:
+     *   Responde a cambios de configuración del dispositivo (como girar la pantalla):
+     *   oculta la barra contextual, limpia cualquier selección y recalcula las páginas
+     *   al nuevo ancho y alto de la pantalla.
+     * Qué necesita para funcionar:
+     *   La nueva configuración (newConfig) y las vistas paginaView y barraContextual.
+     */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         ocultarBarraContextual();
         paginaView.limpiarSeleccion();
         ultimoAnchoPaginado = -1;
+        // Se usa post() para esperar a que Android termine de medir la vista tras girar la pantalla
         paginaView.post(this::repaginarSiListo);
     }
 
+    /**
+     * Qué hace:
+     *   Controla el botón físico o gesto de "Atrás". Si la barra contextual de subrayado
+     *   está abierta, primero la cierra; si no, guarda el libro y sale de la pantalla.
+     * Qué necesita para funcionar:
+     *   Las vistas barraContextual y paginaView, el objeto libro y el repositorio repo.
+     */
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
@@ -170,6 +226,13 @@ public class LectorActivity extends Activity {
         super.onBackPressed();
     }
 
+    /**
+     * Qué hace:
+     *   Detiene de inmediato el hilo en segundo plano cuando la actividad se destruye
+     *   para evitar fugas de memoria o tareas colgadas.
+     * Qué necesita para funcionar:
+     *   El ExecutorService (hilo) creado en la actividad.
+     */
     @Override
     protected void onDestroy() {
         super.onDestroy();
@@ -178,6 +241,15 @@ public class LectorActivity extends Activity {
 
     // ---------------------------------------------------------- Construcción UI
 
+    /**
+     * Qué hace:
+     *   Construye toda la interfaz visual del lector desde código Java sin usar XML:
+     *   barra superior, lienzo de lectura central, barra inferior con deslizador de progreso,
+     *   barra contextual flotante para subrayados y aviso tipo toast propio.
+     * Qué necesita para funcionar:
+     *   El objeto libro ya cargado (título, autor, calificación y formato), el repositorio repo
+     *   y las clases auxiliares Ui, MainActivity, PaginaLecturaView y BarraContextualView.
+     */
     private View construirUi() {
         raiz = new FrameLayout(this);
 
@@ -215,6 +287,7 @@ public class LectorActivity extends Activity {
         barraSuperior.addView(infoTitulo, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        // Selector de calificación de 1 a 5 estrellas que guarda el cambio al instante
         LinearLayout estrellasBarra = MainActivity.crearSelectorEstrellas(
                 this, libro.getCalificacion(), 13, nuevaCal -> {
                     libro.setCalificacion(nuevaCal);
@@ -253,6 +326,7 @@ public class LectorActivity extends Activity {
         // 2. Lienzo central de página horizontal
         FrameLayout contenedorCentro = new FrameLayout(this);
         paginaView = new PaginaLecturaView(this);
+        // Detecta cuando la vista obtiene o cambia su tamaño real en pantalla para recalcular las páginas
         paginaView.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
             int nw = right - left;
             int nh = bottom - top;
@@ -260,22 +334,30 @@ public class LectorActivity extends Activity {
                 repaginarSiListo();
             }
         });
+        /*
+         * Clase anónima que conecta los gestos sobre la página (toque lateral, deslizamiento,
+         * toque central y selección prolongada de texto) con las acciones de LectorActivity.
+         */
         paginaView.setListener(new PaginaLecturaView.ListenerInteraccion() {
+            // Qué hace: cambia a la página anterior (-1) o siguiente (+1) tras un toque lateral o deslizamiento
             @Override
             public void alCambiarPagina(int delta) {
                 navegarPagina(delta);
             }
 
+            // Qué hace: muestra u oculta las barras superior e inferior al tocar el centro de la página
             @Override
             public void alAlternarHud() {
                 alternarHud();
             }
 
+            // Qué hace: recibe el texto seleccionado al mantener pulsado y abre la barra contextual
             @Override
             public void alSeleccionarTexto(SeleccionTexto seleccion) {
                 alRecibirSeleccion(seleccion);
             }
 
+            // Qué hace: oculta la barra contextual cuando se cancela la selección de texto
             @Override
             public void alLimpiarSeleccion() {
                 ocultarBarraContextual();
@@ -312,7 +394,9 @@ public class LectorActivity extends Activity {
 
         sliderProgreso = new SeekBar(this);
         sliderProgreso.setMax(1);
+        // Escucha los movimientos manuales del deslizador para saltar directamente a otra página
         sliderProgreso.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            // Qué hace: salta a la página elegida solo cuando el movimiento lo hizo el usuario (no el código)
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser && !actualizandoSlider) {
@@ -352,6 +436,14 @@ public class LectorActivity extends Activity {
         return raiz;
     }
 
+    /**
+     * Qué hace:
+     *   Conecta cada botón de la barra contextual flotante con su acción correspondiente:
+     *   aplicar estilo/color de subrayado, guardar color favorito, copiar texto, borrar subrayado,
+     *   crear nota vinculada, buscar el fragmento, guardar marcador o abrir la lista de notas.
+     * Qué necesita para funcionar:
+     *   La vista barraContextual ya creada, el repositorio repo y los métodos de acción de la actividad.
+     */
     private void configurarAccionesBarraContextual() {
         barraContextual.setAlAplicarEstilo((estilo, colorHex) -> aplicarEstiloASeleccion(estilo, colorHex, true));
         barraContextual.setAlElegirColorPersonalizado(colorHex -> {
@@ -378,19 +470,36 @@ public class LectorActivity extends Activity {
 
     // ---------------------------------------------------------- Carga y paginación
 
+    /**
+     * Qué hace:
+     *   Lee el archivo EPUB o PDF en un hilo secundario para no congelar la pantalla.
+     *   Al terminar, regresa al hilo principal, migra el progreso si venía de una versión vieja,
+     *   decide si mostrar el PDF en modo visual original o paginado en texto, y dibuja la página.
+     * Qué necesita para funcionar:
+     *   El objeto libro con su ruta local y formato, los parsers epubParser/pdfParser,
+     *   el ExecutorService (hilo), el uiHandler y el indicador visual cargando.
+     */
     private void cargarContenidoAsync() {
         cargando.setVisibility(View.VISIBLE);
         final File archivo = new File(libro.getRutaCopiaLocal());
+        // Ejecuta la lectura pesada del archivo fuera del hilo principal de Android
         hilo.execute(() -> {
             try {
                 final ContenidoLibro cargado = (libro.getFormato() == TipoFormato.EPUB)
                         ? epubParser.extraerContenido(archivo)
                         : pdfParser.extraerContenido(getApplicationContext(), archivo);
 
+                // Regresa al hilo principal (UI) porque solo desde aquí se pueden tocar vistas
                 uiHandler.post(() -> {
                     cargando.setVisibility(View.GONE);
                     contenido = cargado;
 
+                    /*
+                     * Migración de progreso desde versiones antiguas:
+                     * Antes se guardaba solo el porcentaje leído; aquí se convierte ese porcentaje
+                     * en una posición aproximada de carácter (posicionGlobal) para que el usuario
+                     * no pierda su avance al cambiar al nuevo sistema de paginación.
+                     */
                     // Si proviene del APK antiguo de 66 capítulos, migrar su % a posicionGlobal
                     if (!libro.isMigradoPaginacion()) {
                         if (libro.getProgresoPorcentaje() > 1.0 && contenido.getTextoCompleto().length() > 0) {
@@ -404,6 +513,7 @@ public class LectorActivity extends Activity {
                         libro.setMigradoPaginacion(true);
                     }
 
+                    // Si el PDF no tiene texto extraíble (ej. escaneado), obliga a usar la vista PDF Original
                     if (libro.getFormato() == TipoFormato.PDF
                             && (!contenido.isTieneTextoExtraible() || libro.isModoPdfOriginal())) {
                         libro.setModoPdfOriginal(true);
@@ -417,6 +527,7 @@ public class LectorActivity extends Activity {
                     }
                 });
             } catch (Exception ex) {
+                // Si ocurre cualquier error leyendo el archivo, avisa al usuario en el hilo principal y cierra
                 uiHandler.post(() -> {
                     cargando.setVisibility(View.GONE);
                     Toast.makeText(this, "No se pudo abrir el libro.", Toast.LENGTH_LONG).show();
@@ -426,6 +537,15 @@ public class LectorActivity extends Activity {
         });
     }
 
+    /**
+     * Qué hace:
+     *   Divide todo el texto del libro en páginas que caben exactamente en el tamaño actual
+     *   de la pantalla y con el tamaño de letra elegido por el usuario, luego ubica la página
+     *   correspondiente a la última posición leída y la muestra.
+     * Qué necesita para funcionar:
+     *   El contenido cargado, el libro en modo texto, que paginaView ya tenga ancho y alto > 0,
+     *   las preferencias del usuario (repo) y el servicio paginador.
+     */
     private void repaginarSiListo() {
         if (contenido == null || libro == null || libro.isModoPdfOriginal()) {
             return;
@@ -443,6 +563,7 @@ public class LectorActivity extends Activity {
         int colorTxt = Ui.colorTextoTema(prefs.getFondoLecturaHex());
         TextPaint tp = paginaView.configurarYObtenerTextPaint(tamSp, colorTxt);
 
+        // Calcula la lista completa de páginas según el tamaño útil de la pantalla y la fuente
         paginas = paginador.paginarContenido(
                 contenido,
                 tp,
@@ -451,6 +572,7 @@ public class LectorActivity extends Activity {
                 paginaView.getReservaCabeceraPx()
         );
 
+        // Recupera la página donde estaba el lector usando la posición exacta del texto
         if (libro.getPosicionGlobal() == 0 && libro.getPaginaActual() < paginas.size()) {
             indicePaginaActual = libro.getPaginaActual();
         } else {
@@ -459,6 +581,13 @@ public class LectorActivity extends Activity {
         mostrarPaginaTextoActual(false, 0);
     }
 
+    /**
+     * Qué hace:
+     *   Avanza o retrocede páginas según el valor de delta (+1 siguiente, -1 anterior),
+     *   tanto en modo PDF original como en modo texto paginado, limpiando antes cualquier selección.
+     * Qué necesita para funcionar:
+     *   El desplazamiento delta, el contenido y libro cargados, y las vistas barraContextual y paginaView.
+     */
     private void navegarPagina(int delta) {
         if (contenido == null || libro == null) return;
         ocultarBarraContextual();
@@ -483,6 +612,13 @@ public class LectorActivity extends Activity {
         }
     }
 
+    /**
+     * Qué hace:
+     *   Salta directamente a un número de página concreto (usado por el deslizador inferior,
+     *   la búsqueda de texto o la lista de notas/marcadores), asegurando que el índice sea válido.
+     * Qué necesita para funcionar:
+     *   El nuevoIndice de destino, si debe animar el cambio (animar), el contenido y libro cargados.
+     */
     private void saltarAPagina(int nuevoIndice, boolean animar) {
         if (contenido == null || libro == null) return;
         ocultarBarraContextual();
@@ -500,6 +636,15 @@ public class LectorActivity extends Activity {
         mostrarPaginaTextoActual(animar, indicePaginaActual >= anterior ? 1 : -1);
     }
 
+    /**
+     * Qué hace:
+     *   Dibuja en paginaView la página de texto correspondiente a indicePaginaActual con sus
+     *   subrayados y resultados de búsqueda, actualiza el nombre del capítulo, guarda el
+     *   progreso del libro en disco y refresca la barra inferior.
+     * Qué necesita para funcionar:
+     *   Si debe animar (animar), la direccion del deslizamiento, la lista paginas no vacía,
+     *   datosAnotacion, preferencias de repo y las vistas paginaView y lblCapitulo.
+     */
     private void mostrarPaginaTextoActual(boolean animar, int direccion) {
         if (paginas.isEmpty()) return;
         PaginaPaginada pag = paginas.get(indicePaginaActual);
@@ -525,6 +670,7 @@ public class LectorActivity extends Activity {
                 : contenido.obtenerCapituloEnPosicion(pag.getInicioGlobal());
         lblCapitulo.setText(cap.isEmpty() ? libro.getAutor() : cap);
 
+        // Calcula el porcentaje leído y guarda el progreso actual del libro en el repositorio
         int totalPags = paginas.size();
         double pct = totalPags <= 1 ? 100.0 : ((indicePaginaActual + 1) * 100.0) / totalPags;
         if (totalPags > 1 && indicePaginaActual == 0 && libro.getPosicionGlobal() == 0) {
@@ -541,6 +687,14 @@ public class LectorActivity extends Activity {
         actualizarBarraProgreso(indicePaginaActual + 1, totalPags, pct);
     }
 
+    /**
+     * Qué hace:
+     *   Renderiza como imagen (Bitmap) la página actual del PDF original en un hilo secundario
+     *   (invirtiendo colores si está en tema oscuro), la muestra en pantalla y guarda el progreso.
+     * Qué necesita para funcionar:
+     *   El archivo PDF local, contenido con total de páginas, pdfParser (que usa PdfRenderer),
+     *   el ExecutorService (hilo), uiHandler, paginaView y el repositorio repo.
+     */
     private void mostrarPaginaPdfOriginal() {
         final int totalPags = Math.max(1, contenido.getTotalPaginasPdf());
         final int idx = Math.max(0, Math.min(totalPags - 1, indicePaginaPdfOriginal));
@@ -549,9 +703,11 @@ public class LectorActivity extends Activity {
         final File archivo = new File(libro.getRutaCopiaLocal());
 
         cargando.setVisibility(View.VISIBLE);
+        // Renderizar una página PDF en imagen es pesado, por eso se hace en el hilo secundario
         hilo.execute(() -> {
             try {
                 final Bitmap bmp = pdfParser.renderizarPagina(archivo, idx, anchoDest, modoOscuro);
+                // Al terminar de generar el Bitmap, vuelve al hilo principal para dibujarlo
                 uiHandler.post(() -> {
                     cargando.setVisibility(View.GONE);
                     paginaView.mostrarImagenPdfVisual(bmp);
@@ -572,15 +728,31 @@ public class LectorActivity extends Activity {
         actualizarBarraProgreso(idx + 1, totalPags, pct);
     }
 
+    /**
+     * Qué hace:
+     *   Actualiza los textos de "Página X de Y", el porcentaje leído y la posición del
+     *   deslizador inferior (SeekBar) sin disparar un salto de página involuntario.
+     * Qué necesita para funcionar:
+     *   La página actual (base 1), el total de páginas, el porcentaje (pct) y las vistas
+     *   lblPaginaEstado, lblPorcentajeEstado y sliderProgreso.
+     */
     private void actualizarBarraProgreso(int actual, int total, double pct) {
         lblPaginaEstado.setText("Página " + actual + " de " + total);
         lblPorcentajeEstado.setText(Math.round(pct) + "%");
+        // Bandera de protección para que el listener del SeekBar ignore este cambio hecho por código
         actualizandoSlider = true;
         sliderProgreso.setMax(Math.max(1, total - 1));
         sliderProgreso.setProgress(Math.max(0, actual - 1));
         actualizandoSlider = false;
     }
 
+    /**
+     * Qué hace:
+     *   Aplica una animación corta de deslizamiento horizontal al pasar de una página a otra
+     *   para dar sensación de movimiento natural.
+     * Qué necesita para funcionar:
+     *   La direccion del movimiento (> 0 hacia adelante, < 0 hacia atrás) y la vista paginaView.
+     */
     private void animarDeslizamiento(int direccion) {
         float offset = Ui.dp(this, direccion > 0 ? 36 : -36);
         paginaView.setTranslationX(offset);
@@ -589,6 +761,14 @@ public class LectorActivity extends Activity {
 
     // ---------------------------------------------------------- Subrayados, notas y búsqueda
 
+    /**
+     * Qué hace:
+     *   Guarda la selección de texto hecha por el usuario, sincroniza el estilo y color
+     *   actuales en la barra contextual (usando la anotación existente o las preferencias)
+     *   y coloca la barra flotante cerca del texto seleccionado.
+     * Qué necesita para funcionar:
+     *   El objeto sel (SeleccionTexto con el fragmento y sus coordenadas), barraContextual y repo.
+     */
     private void alRecibirSeleccion(SeleccionTexto sel) {
         this.seleccionActiva = sel;
         if (sel.anotacionExistente != null) {
@@ -602,8 +782,18 @@ public class LectorActivity extends Activity {
         posicionarBarraContextual(sel.limitesEnVista);
     }
 
+    /**
+     * Qué hace:
+     *   Muestra la barra contextual flotante y calcula su posición exacta (X, Y) para que
+     *   quede centrada sobre el texto seleccionado, sin salirse de los bordes de la pantalla
+     *   y pasándola debajo del texto si no hay espacio suficiente arriba.
+     * Qué necesita para funcionar:
+     *   El rectángulo limitesEnPagina del texto seleccionado y las vistas barraContextual,
+     *   paginaView, barraSuperior y raiz.
+     */
     private void posicionarBarraContextual(final RectF limitesEnPagina) {
         barraContextual.setVisibility(View.VISIBLE);
+        // Se usa post() para leer el ancho y alto reales de barraContextual ya visible
         barraContextual.post(() -> {
             int wBarra = barraContextual.getWidth();
             int hBarra = barraContextual.getHeight();
@@ -611,6 +801,11 @@ public class LectorActivity extends Activity {
             int hRaiz = raiz.getHeight();
             if (wBarra <= 0 || wRaiz <= 0) return;
 
+            /*
+             * Conversión de coordenadas:
+             * limitesEnPagina está medido dentro de paginaView, pero barraContextual vive
+             * dentro de raiz. Aquí se calcula la diferencia de posición entre ambas vistas.
+             */
             int[] locPag = new int[2];
             int[] locRaiz = new int[2];
             paginaView.getLocationInWindow(locPag);
@@ -618,12 +813,15 @@ public class LectorActivity extends Activity {
             float offsetPagY = locPag[1] - locRaiz[1];
             float offsetPagX = locPag[0] - locRaiz[0];
 
+            // Posición por defecto centrada si no hubiera rectángulo de selección
             float x = (wRaiz - wBarra) / 2f;
             float y = hRaiz * 0.32f;
 
             if (limitesEnPagina != null) {
+                // Centra horizontalmente la barra respecto al texto sin salirse de los márgenes
                 float cx = offsetPagX + limitesEnPagina.centerX();
                 x = Math.max(Ui.dp(this, 6), Math.min(wRaiz - wBarra - Ui.dp(this, 6), cx - wBarra / 2f));
+                // Intenta colocarla arriba de la selección respetando la barra superior; si no cabe, va abajo
                 float arriba = offsetPagY + limitesEnPagina.top - hBarra - Ui.dp(this, 14);
                 float topeMin = barraSuperior.getVisibility() == View.VISIBLE
                         ? barraSuperior.getHeight() + Ui.dp(this, 6) : Ui.dp(this, 8);
@@ -644,6 +842,12 @@ public class LectorActivity extends Activity {
         });
     }
 
+    /**
+     * Qué hace:
+     *   Oculta la barra contextual flotante y borra la referencia a la selección activa.
+     * Qué necesita para funcionar:
+     *   La vista barraContextual (si ya fue inicializada).
+     */
     private void ocultarBarraContextual() {
         if (barraContextual != null) {
             barraContextual.setVisibility(View.GONE);
@@ -651,6 +855,15 @@ public class LectorActivity extends Activity {
         seleccionActiva = null;
     }
 
+    /**
+     * Qué hace:
+     *   Crea un nuevo subrayado o actualiza el estilo y color del subrayado ya existente
+     *   sobre el texto seleccionado, opcionalmente guarda la preferencia como predeterminada,
+     *   persiste las anotaciones y redibuja la página.
+     * Qué necesita para funcionar:
+     *   El estilo (EstiloSubrayado), colorHex, si guarda preferencia (guardarPref),
+     *   seleccionActiva, libro, datosAnotacion, repo y paginaView.
+     */
     private void aplicarEstiloASeleccion(EstiloSubrayado estilo, String colorHex, boolean guardarPref) {
         if (seleccionActiva == null || libro == null) return;
         if (guardarPref) {
@@ -674,6 +887,7 @@ public class LectorActivity extends Activity {
                 obj.setCapituloTitulo(contenido.obtenerCapituloEnPosicion(seleccionActiva.inicioGlobal));
             }
             datosAnotacion.getAnotaciones().add(obj);
+            // Actualiza seleccionActiva para que apunte a la anotación recién creada
             seleccionActiva = new SeleccionTexto(
                     seleccionActiva.inicioGlobal,
                     seleccionActiva.finGlobal,
@@ -691,6 +905,13 @@ public class LectorActivity extends Activity {
         mostrarToast("Subrayado guardado");
     }
 
+    /**
+     * Qué hace:
+     *   Copia el fragmento de texto actualmente seleccionado al portapapeles de Android,
+     *   avisa al usuario con un mensaje y cierra la selección.
+     * Qué necesita para funcionar:
+     *   seleccionActiva con texto no nulo, el servicio del sistema ClipboardManager y paginaView.
+     */
     private void copiarSeleccion() {
         if (seleccionActiva == null || seleccionActiva.texto == null) return;
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -702,12 +923,20 @@ public class LectorActivity extends Activity {
         paginaView.limpiarSeleccion();
     }
 
+    /**
+     * Qué hace:
+     *   Elimina todas las anotaciones/subrayados que se superponen con el rango de texto
+     *   seleccionado, guarda los cambios en el repositorio y actualiza la vista.
+     * Qué necesita para funcionar:
+     *   seleccionActiva, libro, datosAnotacion, repo y paginaView.
+     */
     private void borrarAnotacionDeSeleccion() {
         if (seleccionActiva == null || libro == null) return;
         int ini = seleccionActiva.inicioGlobal;
         int fin = seleccionActiva.finGlobal;
         List<Anotacion> lista = datosAnotacion.getAnotaciones();
         boolean borrado = false;
+        // Se recorre la lista de atrás hacia adelante para poder eliminar elementos sin alterar los índices
         for (int i = lista.size() - 1; i >= 0; i--) {
             Anotacion a = lista.get(i);
             if (a.getFinGlobal() > ini && a.getInicioGlobal() < fin) {
@@ -726,6 +955,13 @@ public class LectorActivity extends Activity {
         paginaView.limpiarSeleccion();
     }
 
+    /**
+     * Qué hace:
+     *   Abre un cuadro de diálogo para escribir o editar una nota personal vinculada al texto
+     *   seleccionado. Si el fragmento aún no tenía subrayado, crea uno automáticamente antes.
+     * Qué necesita para funcionar:
+     *   seleccionActiva, libro, barraContextual, datosAnotacion, repo y paginaView.
+     */
     private void abrirDialogoNotaVinculada() {
         if (seleccionActiva == null || libro == null) return;
         if (seleccionActiva.anotacionExistente == null) {
@@ -776,6 +1012,15 @@ public class LectorActivity extends Activity {
                 .show();
     }
 
+    /**
+     * Qué hace:
+     *   Abre un cuadro de diálogo para buscar palabras o frases dentro de todo el libro,
+     *   muestra la lista de coincidencias con su capítulo y porcentaje, y al tocar un resultado
+     *   salta a esa página resaltando la coincidencia.
+     * Qué necesita para funcionar:
+     *   Una consultaInicial opcional (puede estar vacía), contenido con texto extraíble,
+     *   el servicio paginador, la lista paginas y el objeto libro.
+     */
     private void abrirDialogoBusqueda(String consultaInicial) {
         if (contenido == null || !contenido.isTieneTextoExtraible()) {
             mostrarToast("Este documento no contiene texto buscable");
@@ -815,6 +1060,11 @@ public class LectorActivity extends Activity {
 
         final List<ResultadoBusqueda> resultados = new ArrayList<>();
         ListView lista = new ListView(this);
+        /*
+         * Adaptador anónimo para el ListView de resultados de búsqueda:
+         * Qué hace: convierte cada ResultadoBusqueda en una fila con el fragmento encontrado,
+         * el capítulo y el porcentaje de ubicación en el libro.
+         */
         final BaseAdapter adaptador = new BaseAdapter() {
             @Override public int getCount() { return resultados.size(); }
             @Override public Object getItem(int pos) { return resultados.get(pos); }
@@ -848,6 +1098,7 @@ public class LectorActivity extends Activity {
                 .setNegativeButton("Cerrar", null)
                 .create();
 
+        // Ejecuta la búsqueda en el contenido y actualiza el contador y la lista visual
         Runnable ejecutar = () -> {
             resultados.clear();
             resultados.addAll(paginador.buscarEnContenido(contenido, campo.getText().toString()));
@@ -861,6 +1112,7 @@ public class LectorActivity extends Activity {
             ejecutar.run();
         }
 
+        // Al tocar un resultado, guarda el rango a resaltar y salta a la página en modo texto
         lista.setOnItemClickListener((parent, view, position, id) -> {
             ResultadoBusqueda sel = resultados.get(position);
             busquedaResaltadaIni = sel.getInicioGlobal();
@@ -878,6 +1130,14 @@ public class LectorActivity extends Activity {
         dialogo.show();
     }
 
+    /**
+     * Qué hace:
+     *   Muestra un cuadro de diálogo con todos los subrayados, notas vinculadas y marcadores
+     *   guardados en este libro. Al tocar cualquiera, lleva al lector directamente a esa posición.
+     * Qué necesita para funcionar:
+     *   El objeto libro, datosAnotacion (con las listas de anotaciones y marcadores),
+     *   el servicio paginador y la lista paginas.
+     */
     private void abrirDialogoNotas() {
         if (libro == null || datosAnotacion == null) return;
 
@@ -904,6 +1164,11 @@ public class LectorActivity extends Activity {
         }
 
         ListView lista = new ListView(this);
+        /*
+         * Adaptador anónimo que dibuja dos tipos de elementos en la misma lista:
+         * - Anotacion: muestra un punto de color, el estilo, capítulo, cita y nota (si existe).
+         * - Marcador: muestra el icono de marcador con su etiqueta y porcentaje.
+         */
         lista.setAdapter(new BaseAdapter() {
             @Override public int getCount() { return items.size(); }
             @Override public Object getItem(int pos) { return items.get(pos); }
@@ -964,6 +1229,7 @@ public class LectorActivity extends Activity {
                 .setNegativeButton("Cerrar", null)
                 .create();
 
+        // Al pulsar una anotación o marcador, cambia a modo texto si era PDF visual y salta a su página
         lista.setOnItemClickListener((parent, view, position, id) -> {
             Object sel = items.get(position);
             int posObjetivo = (sel instanceof Anotacion a)
@@ -982,6 +1248,13 @@ public class LectorActivity extends Activity {
         dialogo.show();
     }
 
+    /**
+     * Qué hace:
+     *   Guarda un marcador (separador de página) en la posición y porcentaje actuales del libro,
+     *   usando el número de página y el capítulo como etiqueta, y cierra la selección.
+     * Qué necesita para funcionar:
+     *   libro, datosAnotacion, repo y las etiquetas lblCapitulo y lblPaginaEstado.
+     */
     private void guardarMarcadorActual() {
         if (libro == null || datosAnotacion == null) return;
         int pos = libro.getPosicionGlobal();
@@ -995,6 +1268,13 @@ public class LectorActivity extends Activity {
         paginaView.limpiarSeleccion();
     }
 
+    /**
+     * Qué hace:
+     *   Cambia en libros PDF entre el modo "PDF Original" (páginas renderizadas como imagen)
+     *   y el "Modo Texto" (texto extraído y repaginado), siempre que el PDF tenga texto extraíble.
+     * Qué necesita para funcionar:
+     *   libro de formato PDF, contenido cargado y los métodos mostrarPaginaPdfOriginal() y repaginarSiListo().
+     */
     private void alternarModoPdf() {
         if (libro == null || contenido == null || libro.getFormato() != TipoFormato.PDF) return;
         if (!contenido.isTieneTextoExtraible()) {
@@ -1013,6 +1293,13 @@ public class LectorActivity extends Activity {
         }
     }
 
+    /**
+     * Qué hace:
+     *   Muestra u oculta el botón de cambio de modo PDF en la barra superior y actualiza su texto
+     *   entre "Modo Texto" y "PDF Original".
+     * Qué necesita para funcionar:
+     *   El objeto libro y el botón btnModoPdf.
+     */
     private void actualizarBotonModoPdf() {
         if (libro.getFormato() != TipoFormato.PDF) {
             btnModoPdf.setVisibility(View.GONE);
@@ -1022,6 +1309,14 @@ public class LectorActivity extends Activity {
         btnModoPdf.setText(libro.isModoPdfOriginal() ? "Modo Texto" : "PDF Original");
     }
 
+    /**
+     * Qué hace:
+     *   Aplica los colores del tema elegido por el usuario (claro, sepia u oscuro) al fondo
+     *   del lector, las barras superior e inferior, los textos y los iconos de la barra superior.
+     * Qué necesita para funcionar:
+     *   Las preferencias del repositorio repo, la clase auxiliar Ui y las vistas principales
+     *   (raiz, paginaView, barraSuperior, barraInferior, etiquetas e iconos).
+     */
     private void aplicarTemaGlobal() {
         String hex = repo.obtenerPreferencias().getFondoLecturaHex();
         boolean esClaro = Ui.esTemaClaro(hex);
@@ -1045,6 +1340,13 @@ public class LectorActivity extends Activity {
         iconoNotasView.setBackground(Ui.iconoDrawable(Ui.TipoIcono.LISTA_NOTAS, txtPri));
     }
 
+    /**
+     * Qué hace:
+     *   Muestra u oculta simultáneamente las barras superior e inferior (modo lectura inmersiva)
+     *   cuando el usuario toca el centro de la pantalla.
+     * Qué necesita para funcionar:
+     *   La bandera hudVisible y las vistas barraSuperior y barraInferior.
+     */
     private void alternarHud() {
         hudVisible = !hudVisible;
         int vis = hudVisible ? View.VISIBLE : View.GONE;
@@ -1052,6 +1354,13 @@ public class LectorActivity extends Activity {
         barraInferior.setVisibility(vis);
     }
 
+    /**
+     * Qué hace:
+     *   Muestra un aviso breve flotante personalizado en la parte inferior de la pantalla
+     *   y programa su ocultamiento automático después de 2.2 segundos.
+     * Qué necesita para funcionar:
+     *   El texto mensaje, la vista toastView, el uiHandler y el runnable ocultarToastRunnable.
+     */
     private void mostrarToast(String mensaje) {
         if (toastView == null) return;
         uiHandler.removeCallbacks(ocultarToastRunnable);
@@ -1061,6 +1370,13 @@ public class LectorActivity extends Activity {
         uiHandler.postDelayed(ocultarToastRunnable, 2200);
     }
 
+    /**
+     * Qué hace:
+     *   Limpia saltos de línea de un texto y lo acorta a una longitud máxima agregando "..."
+     *   para mostrar citas resumidas en diálogos y listas.
+     * Qué necesita para funcionar:
+     *   El texto original y la cantidad máxima de caracteres permitida (max).
+     */
     private String recortar(String texto, int max) {
         if (texto == null) return "";
         String limpio = texto.replace('\n', ' ').trim();
