@@ -103,4 +103,21 @@ public final class Almacenamiento {
     public static File archivoAnotaciones(String libroId) {
         return new File(dirAnotaciones(), libroId + ".json");
     }
+
+    /**
+     * Qué hace: Devuelve (y crea si no existe) la carpeta "cache_contenido" donde se guarda el contenido
+     * ya procesado de cada libro en formato binario rápido para abrirlo casi al instante.
+     * Qué necesita para funcionar: Usa el método auxiliar sub().
+     */
+    public static File dirCacheContenido() {
+        return sub("cache_contenido");
+    }
+
+    /**
+     * Qué hace: Devuelve la referencia al archivo binario de caché de un libro específico.
+     * Qué necesita para funcionar: Recibe el identificador del libro (libroId) y usa dirCacheContenido().
+     */
+    public static File archivoCacheContenido(String libroId) {
+        return new File(dirCacheContenido(), libroId + ".bin");
+    }
 }

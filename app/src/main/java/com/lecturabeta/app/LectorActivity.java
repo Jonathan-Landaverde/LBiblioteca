@@ -23,6 +23,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -31,7 +32,9 @@ import android.widget.Toast;
 import com.lecturabeta.app.PaginaLecturaView.SeleccionTexto;
 import com.lecturabeta.app.datos.BibliotecaRepositorio;
 import com.lecturabeta.app.datos.BibliotecaRepositorio.DatosAnotacionLibro;
+import com.lecturabeta.app.datos.CacheContenidoLibro;
 import com.lecturabeta.app.modelo.Anotacion;
+import com.lecturabeta.app.modelo.Capitulo;
 import com.lecturabeta.app.modelo.ContenidoLibro;
 import com.lecturabeta.app.modelo.EstiloSubrayado;
 import com.lecturabeta.app.modelo.Libro;
@@ -50,6 +53,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Actividad de lectura unificada (EPUB y PDF) idéntica a LectorVista de escritorio:
@@ -114,9 +118,11 @@ public class LectorActivity extends Activity {
     private int ultimoAnchoPaginado = -1;
     private int ultimoAltoPaginado = -1;
 
-    // Hilo secundario para tareas pesadas (leer archivos o renderizar PDF) y puente al hilo visual
+    // Hilo secundario para tareas pesadas (leer archivos, paginar o renderizar PDF) y puente al hilo visual
     private final ExecutorService hilo = Executors.newSingleThreadExecutor();
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    // Contador atómico para descartar resultados de paginaciones antiguas si el usuario rota la pantalla
+    private final AtomicInteger generacionPaginacion = new AtomicInteger(0);
     // Tarea programada para ocultar automáticamente el mensaje flotante (toast)
     private final Runnable ocultarToastRunnable = () -> {
         if (toastView != null) toastView.setVisibility(View.GONE);
@@ -313,12 +319,12 @@ public class LectorActivity extends Activity {
         btnBuscar.setOnClickListener(v -> abrirDialogoBusqueda(""));
         barraSuperior.addView(btnBuscar);
 
-        FrameLayout btnNotas = new FrameLayout(this);
-        btnNotas.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
-        iconoNotasView = Ui.crearVistaIcono(this, Ui.TipoIcono.LISTA_NOTAS, 19, Ui.TEXTO_PRIMARIO);
-        btnNotas.addView(iconoNotasView);
-        btnNotas.setOnClickListener(v -> abrirDialogoNotas());
-        barraSuperior.addView(btnNotas);
+        FrameLayout btnMenu = new FrameLayout(this);
+        btnMenu.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
+        iconoNotasView = Ui.crearVistaIcono(this, Ui.TipoIcono.MENU_PUNTOS, 19, Ui.TEXTO_PRIMARIO);
+        btnMenu.addView(iconoNotasView);
+        btnMenu.setOnClickListener(v -> mostrarMenuOpcionesLector(v));
+        barraSuperior.addView(btnMenu);
 
         columnaPrincipal.addView(barraSuperior, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -482,17 +488,25 @@ public class LectorActivity extends Activity {
     private void cargarContenidoAsync() {
         cargando.setVisibility(View.VISIBLE);
         final File archivo = new File(libro.getRutaCopiaLocal());
-        // Ejecuta la lectura pesada del archivo fuera del hilo principal de Android
+        final String libroId = libro.getId();
+        // Ejecuta la lectura (o recuperación desde caché) fuera del hilo principal de Android
         hilo.execute(() -> {
             try {
-                final ContenidoLibro cargado = (libro.getFormato() == TipoFormato.EPUB)
-                        ? epubParser.extraerContenido(archivo)
-                        : pdfParser.extraerContenido(getApplicationContext(), archivo);
+                // Primero busca en caché rápido (memoria RAM -> archivo binario en disco)
+                ContenidoLibro cargado = CacheContenidoLibro.obtener(libroId, archivo);
+                if (cargado == null) {
+                    cargado = (libro.getFormato() == TipoFormato.EPUB)
+                            ? epubParser.extraerContenido(archivo)
+                            : pdfParser.extraerContenido(getApplicationContext(), archivo);
+                    // Guarda el resultado procesado para que futuras aperturas sean casi instantáneas
+                    CacheContenidoLibro.guardar(libroId, archivo, cargado);
+                }
+                final ContenidoLibro contenidoFinal = cargado;
 
                 // Regresa al hilo principal (UI) porque solo desde aquí se pueden tocar vistas
                 uiHandler.post(() -> {
-                    cargando.setVisibility(View.GONE);
-                    contenido = cargado;
+                    if (isFinishing()) return;
+                    contenido = contenidoFinal;
 
                     /*
                      * Migración de progreso desde versiones antiguas:
@@ -500,7 +514,6 @@ public class LectorActivity extends Activity {
                      * en una posición aproximada de carácter (posicionGlobal) para que el usuario
                      * no pierda su avance al cambiar al nuevo sistema de paginación.
                      */
-                    // Si proviene del APK antiguo de 66 capítulos, migrar su % a posicionGlobal
                     if (!libro.isMigradoPaginacion()) {
                         if (libro.getProgresoPorcentaje() > 1.0 && contenido.getTextoCompleto().length() > 0) {
                             int estPos = (int) Math.round(
@@ -521,6 +534,7 @@ public class LectorActivity extends Activity {
                     actualizarBotonModoPdf();
 
                     if (libro.isModoPdfOriginal() && libro.getFormato() == TipoFormato.PDF) {
+                        cargando.setVisibility(View.GONE);
                         mostrarPaginaPdfOriginal();
                     } else {
                         repaginarSiListo();
@@ -539,19 +553,19 @@ public class LectorActivity extends Activity {
 
     /**
      * Qué hace:
-     *   Divide todo el texto del libro en páginas que caben exactamente en el tamaño actual
-     *   de la pantalla y con el tamaño de letra elegido por el usuario, luego ubica la página
-     *   correspondiente a la última posición leída y la muestra.
+     *   Divide todo el texto del libro en páginas en un hilo secundario (sin congelar la interfaz)
+     *   según el tamaño actual de la pantalla y la fuente elegida, luego ubica la página
+     *   correspondiente a la última posición leída y la muestra en el hilo principal.
      * Qué necesita para funcionar:
      *   El contenido cargado, el libro en modo texto, que paginaView ya tenga ancho y alto > 0,
-     *   las preferencias del usuario (repo) y el servicio paginador.
+     *   las preferencias del usuario (repo), el ExecutorService (hilo) y el servicio paginador.
      */
     private void repaginarSiListo() {
         if (contenido == null || libro == null || libro.isModoPdfOriginal()) {
             return;
         }
-        int w = paginaView.getWidth();
-        int h = paginaView.getHeight();
+        final int w = paginaView.getWidth();
+        final int h = paginaView.getHeight();
         if (w <= 0 || h <= 0) {
             return;
         }
@@ -561,24 +575,36 @@ public class LectorActivity extends Activity {
         PreferenciasLector prefs = repo.obtenerPreferencias();
         float tamSp = (float) prefs.getTamanoFuentePredeterminado();
         int colorTxt = Ui.colorTextoTema(prefs.getFondoLecturaHex());
-        TextPaint tp = paginaView.configurarYObtenerTextPaint(tamSp, colorTxt);
+        final TextPaint tpBase = paginaView.configurarYObtenerTextPaint(tamSp, colorTxt);
+        // Crea una copia independiente del TextPaint para medir con seguridad en el hilo secundario
+        final TextPaint tpCopia = new TextPaint(tpBase);
+        final int anchoTexto = paginaView.getAnchoTextoDisponible(w);
+        final int altoTexto = paginaView.getAltoTextoDisponible(h);
+        final int reservaCab = paginaView.getReservaCabeceraPx();
+        final ContenidoLibro contenidoRef = contenido;
+        final int gen = generacionPaginacion.incrementAndGet();
 
-        // Calcula la lista completa de páginas según el tamaño útil de la pantalla y la fuente
-        paginas = paginador.paginarContenido(
-                contenido,
-                tp,
-                paginaView.getAnchoTextoDisponible(w),
-                paginaView.getAltoTextoDisponible(h),
-                paginaView.getReservaCabeceraPx()
-        );
+        hilo.execute(() -> {
+            final List<PaginaPaginada> calculadas = paginador.paginarContenido(
+                    contenidoRef, tpCopia, anchoTexto, altoTexto, reservaCab);
 
-        // Recupera la página donde estaba el lector usando la posición exacta del texto
-        if (libro.getPosicionGlobal() == 0 && libro.getPaginaActual() < paginas.size()) {
-            indicePaginaActual = libro.getPaginaActual();
-        } else {
-            indicePaginaActual = paginador.encontrarIndicePagina(paginas, libro.getPosicionGlobal());
-        }
-        mostrarPaginaTextoActual(false, 0);
+            uiHandler.post(() -> {
+                // Descarta el cálculo si mientras tanto se solicitó una paginación más reciente
+                if (isFinishing() || gen != generacionPaginacion.get()) {
+                    return;
+                }
+                paginas = calculadas;
+                cargando.setVisibility(View.GONE);
+
+                // Recupera la página donde estaba el lector usando la posición exacta del texto
+                if (libro.getPosicionGlobal() == 0 && libro.getPaginaActual() < paginas.size()) {
+                    indicePaginaActual = libro.getPaginaActual();
+                } else {
+                    indicePaginaActual = paginador.encontrarIndicePagina(paginas, libro.getPosicionGlobal());
+                }
+                mostrarPaginaTextoActual(false, 0);
+            });
+        });
     }
 
     /**
@@ -792,14 +818,32 @@ public class LectorActivity extends Activity {
      *   paginaView, barraSuperior y raiz.
      */
     private void posicionarBarraContextual(final RectF limitesEnPagina) {
+        // Garantiza márgenes en 0 para que Android siempre mida la barra con el 100% del ancho de pantalla sin recortarla
+        FrameLayout.LayoutParams lpReset = (FrameLayout.LayoutParams) barraContextual.getLayoutParams();
+        lpReset.gravity = Gravity.TOP | Gravity.START;
+        lpReset.leftMargin = 0;
+        lpReset.topMargin = 0;
+        lpReset.rightMargin = 0;
+        lpReset.bottomMargin = 0;
+        barraContextual.setLayoutParams(lpReset);
         barraContextual.setVisibility(View.VISIBLE);
-        // Se usa post() para leer el ancho y alto reales de barraContextual ya visible
+        barraContextual.bringToFront();
+
+        // Se usa post() para asegurar que raiz ya tenga sus dimensiones y medir la barra con ancho completo
         barraContextual.post(() -> {
-            int wBarra = barraContextual.getWidth();
-            int hBarra = barraContextual.getHeight();
             int wRaiz = raiz.getWidth();
             int hRaiz = raiz.getHeight();
-            if (wBarra <= 0 || wRaiz <= 0) return;
+            if (wRaiz <= 0 || hRaiz <= 0) return;
+
+            int margen = Ui.dp(this, 8);
+            int maxW = Math.max(100, wRaiz - margen * 2);
+            barraContextual.measure(
+                    View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(hRaiz, View.MeasureSpec.AT_MOST)
+            );
+            int wBarra = barraContextual.getMeasuredWidth();
+            int hBarra = barraContextual.getMeasuredHeight();
+            if (wBarra <= 0 || hBarra <= 0) return;
 
             /*
              * Conversión de coordenadas:
@@ -815,29 +859,27 @@ public class LectorActivity extends Activity {
 
             // Posición por defecto centrada si no hubiera rectángulo de selección
             float x = (wRaiz - wBarra) / 2f;
-            float y = hRaiz * 0.32f;
+            float y = hRaiz * 0.28f;
 
             if (limitesEnPagina != null) {
                 // Centra horizontalmente la barra respecto al texto sin salirse de los márgenes
                 float cx = offsetPagX + limitesEnPagina.centerX();
-                x = Math.max(Ui.dp(this, 6), Math.min(wRaiz - wBarra - Ui.dp(this, 6), cx - wBarra / 2f));
+                x = Math.max(margen, Math.min(wRaiz - wBarra - margen, cx - wBarra / 2f));
                 // Intenta colocarla arriba de la selección respetando la barra superior; si no cabe, va abajo
-                float arriba = offsetPagY + limitesEnPagina.top - hBarra - Ui.dp(this, 14);
+                float arriba = offsetPagY + limitesEnPagina.top - hBarra - Ui.dp(this, 12);
                 float topeMin = barraSuperior.getVisibility() == View.VISIBLE
                         ? barraSuperior.getHeight() + Ui.dp(this, 6) : Ui.dp(this, 8);
                 if (arriba >= topeMin) {
                     y = arriba;
                 } else {
-                    float limiteAbajo = hRaiz - hBarra - Ui.dp(this, 70);
-                    y = Math.min(limiteAbajo, offsetPagY + limitesEnPagina.bottom + Ui.dp(this, 16));
+                    float limiteAbajo = Math.max(topeMin, hRaiz - hBarra - Ui.dp(this, 70));
+                    y = Math.min(limiteAbajo, offsetPagY + limitesEnPagina.bottom + Ui.dp(this, 14));
                 }
             }
 
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) barraContextual.getLayoutParams();
-            lp.gravity = Gravity.TOP | Gravity.START;
-            lp.leftMargin = Math.round(x);
-            lp.topMargin = Math.max(Ui.dp(this, 6), Math.round(y));
-            barraContextual.setLayoutParams(lp);
+            // Usa translationX/translationY en lugar de leftMargin para evitar que Android recorte el ancho de la barra
+            barraContextual.setTranslationX(Math.round(x));
+            barraContextual.setTranslationY(Math.max(Ui.dp(this, 6), Math.round(y)));
             barraContextual.bringToFront();
         });
     }
@@ -1119,8 +1161,11 @@ public class LectorActivity extends Activity {
             busquedaResaltadaFin = sel.getFinGlobal();
             if (libro.isModoPdfOriginal()) {
                 libro.setModoPdfOriginal(false);
+                libro.setPosicionGlobal(sel.getInicioGlobal());
                 actualizarBotonModoPdf();
                 repaginarSiListo();
+                dialogo.dismiss();
+                return;
             }
             int pag = paginador.encontrarIndicePagina(paginas, sel.getInicioGlobal());
             saltarAPagina(pag, true);
@@ -1128,6 +1173,183 @@ public class LectorActivity extends Activity {
         });
 
         dialogo.show();
+    }
+
+    /**
+     * Qué hace:
+     *   Despliega un menú sencillo anclado al botón de tres puntos (⋮) junto a la lupa con dos opciones:
+     *   1) "Subrayados": abre el apartado actual de subrayados, notas y marcadores sin cambios.
+     *   2) "Capítulos": abre la lista completa de capítulos del libro con su página inicial y porcentaje.
+     * Qué necesita para funcionar:
+     *   La vista ancla (botón de 3 puntos) y los métodos abrirDialogoNotas() y abrirDialogoCapitulos().
+     */
+    private void mostrarMenuOpcionesLector(View ancla) {
+        PopupMenu menu = new PopupMenu(this, ancla);
+        menu.getMenu().add(0, 1, 0, "Subrayados");
+        menu.getMenu().add(0, 2, 1, "Capítulos");
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 1) {
+                abrirDialogoNotas();
+                return true;
+            } else if (item.getItemId() == 2) {
+                abrirDialogoCapitulos();
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
+    /**
+     * Qué hace:
+     *   Abre un diálogo con la lista completa de todos los capítulos del libro (soportando desde pocos
+     *   hasta cientos de capítulos de forma fluida mediante ListView), mostrando en cada fila el título,
+     *   el número de página donde comienza y el porcentaje en el que se encuentra. Al tocar un capítulo,
+     *   salta directamente a esa página.
+     * Qué necesita para funcionar:
+     *   El contenido cargado (contenido), la lista de páginas paginadas (paginas) o el total de páginas PDF,
+     *   el paginador y el método saltarAPagina().
+     */
+    private void abrirDialogoCapitulos() {
+        if (contenido == null) {
+            mostrarToast("Espera a que termine de cargar el libro");
+            return;
+        }
+        final List<Capitulo> capitulos = contenido.getCapitulos();
+        if (capitulos == null || capitulos.isEmpty()) {
+            mostrarToast("Este libro no tiene capítulos registrados");
+            return;
+        }
+
+        final boolean esModoPdfVisual = (libro.isModoPdfOriginal() && libro.getFormato() == TipoFormato.PDF);
+        final int totalPags = esModoPdfVisual
+                ? Math.max(1, contenido.getTotalPaginasPdf())
+                : Math.max(1, paginas.size());
+        final int totalChars = Math.max(1, contenido.getTextoCompleto().length());
+
+        // Precalcula la página inicial y el porcentaje de cada capítulo una sola vez (muy rápido incluso con 500+ capítulos)
+        final int totalCaps = capitulos.size();
+        final int[] paginasInicio = new int[totalCaps];
+        final int[] porcentajes = new int[totalCaps];
+        int capActualIdx = 0;
+
+        for (int i = 0; i < totalCaps; i++) {
+            Capitulo c = capitulos.get(i);
+            int idxPag;
+            if (esModoPdfVisual) {
+                idxPag = Math.min(totalPags - 1, i);
+            } else if (!paginas.isEmpty()) {
+                idxPag = paginador.encontrarIndicePagina(paginas, c.getInicioGlobal());
+            } else {
+                idxPag = 0;
+            }
+            paginasInicio[i] = idxPag;
+
+            double pct;
+            if (totalPags > 1) {
+                pct = (idxPag * 100.0) / Math.max(1, totalPags - 1);
+            } else {
+                pct = (c.getInicioGlobal() * 100.0) / totalChars;
+            }
+            porcentajes[i] = (int) Math.max(0, Math.min(100, Math.round(pct)));
+
+            int pagActual = esModoPdfVisual ? indicePaginaPdfOriginal : indicePaginaActual;
+            if (idxPag <= pagActual) {
+                capActualIdx = i;
+            }
+        }
+        final int indiceCapituloActual = capActualIdx;
+
+        LinearLayout cont = new LinearLayout(this);
+        cont.setOrientation(LinearLayout.VERTICAL);
+        cont.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10));
+        cont.setBackgroundColor(Ui.PANEL_AJUSTES);
+
+        TextView lblResumen = Ui.texto(this,
+                totalCaps + (totalCaps == 1 ? " capítulo" : " capítulos") + " · " + totalPags + " páginas",
+                12f, Ui.TEXTO_SECUNDARIO);
+        lblResumen.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), Ui.dp(this, 8));
+        cont.addView(lblResumen);
+
+        ListView lista = new ListView(this);
+        lista.setDividerHeight(Ui.dp(this, 1));
+
+        final AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Capítulos")
+                .setView(cont)
+                .setNegativeButton("Cerrar", null)
+                .create();
+
+        /*
+         * Adaptador eficiente que recicla vistas para listar cualquier cantidad de capítulos
+         * (20, 500 o más) mostrando título, página de inicio y porcentaje.
+         */
+        BaseAdapter adaptador = new BaseAdapter() {
+            @Override public int getCount() { return totalCaps; }
+            @Override public Object getItem(int i) { return capitulos.get(i); }
+            @Override public long getItemId(int i) { return i; }
+
+            @Override
+            public View getView(int pos, View cv, ViewGroup parent) {
+                Capitulo cap = capitulos.get(pos);
+                boolean esActual = (pos == indiceCapituloActual);
+                int numPagina = paginasInicio[pos] + 1;
+                int pct = porcentajes[pos];
+
+                LinearLayout fila = new LinearLayout(LectorActivity.this);
+                fila.setOrientation(LinearLayout.HORIZONTAL);
+                fila.setGravity(Gravity.CENTER_VERTICAL);
+                fila.setPadding(Ui.dp(LectorActivity.this, 10), Ui.dp(LectorActivity.this, 10),
+                        Ui.dp(LectorActivity.this, 10), Ui.dp(LectorActivity.this, 10));
+                if (esActual) {
+                    fila.setBackgroundColor(Color.argb(35, 34, 197, 94));
+                }
+
+                String tituloTexto = (cap.getTitulo() != null && !cap.getTitulo().trim().isEmpty())
+                        ? cap.getTitulo().trim()
+                        : ("Capítulo " + (pos + 1));
+
+                TextView tvTitulo = Ui.texto(LectorActivity.this, tituloTexto, 13f,
+                        esActual ? Ui.VERDE_PRIORIDAD : Ui.TEXTO_PRIMARIO);
+                if (esActual) {
+                    tvTitulo.setTypeface(null, Typeface.BOLD);
+                }
+                tvTitulo.setMaxLines(2);
+                tvTitulo.setEllipsize(TextUtils.TruncateAt.END);
+                fila.addView(tvTitulo, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                LinearLayout colMeta = new LinearLayout(LectorActivity.this);
+                colMeta.setOrientation(LinearLayout.VERTICAL);
+                colMeta.setGravity(Gravity.END);
+                colMeta.setPadding(Ui.dp(LectorActivity.this, 10), 0, 0, 0);
+
+                TextView tvPag = Ui.texto(LectorActivity.this, "Pág. " + numPagina, 11.5f,
+                        esActual ? Ui.VERDE_PRIORIDAD : Ui.TEXTO_PRIMARIO);
+                tvPag.setTypeface(null, Typeface.BOLD);
+                TextView tvPct = Ui.texto(LectorActivity.this, pct + "%", 11f, Ui.TEXTO_SECUNDARIO);
+
+                colMeta.addView(tvPag);
+                colMeta.addView(tvPct);
+                fila.addView(colMeta, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                return fila;
+            }
+        };
+
+        lista.setAdapter(adaptador);
+        // Posiciona automáticamente la lista cerca del capítulo que el usuario está leyendo
+        if (indiceCapituloActual > 2) {
+            lista.setSelection(Math.max(0, indiceCapituloActual - 2));
+        }
+        lista.setOnItemClickListener((p, v, pos, id) -> {
+            dlg.dismiss();
+            saltarAPagina(paginasInicio[pos], false);
+        });
+
+        cont.addView(lista, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 380)));
+        dlg.show();
     }
 
     /**
@@ -1237,8 +1459,11 @@ public class LectorActivity extends Activity {
                     : ((Marcador) sel).getPosicionGlobal();
             if (libro.isModoPdfOriginal()) {
                 libro.setModoPdfOriginal(false);
+                libro.setPosicionGlobal(posObjetivo);
                 actualizarBotonModoPdf();
                 repaginarSiListo();
+                dialogo.dismiss();
+                return;
             }
             int pag = paginador.encontrarIndicePagina(paginas, posObjetivo);
             saltarAPagina(pag, true);
@@ -1337,7 +1562,7 @@ public class LectorActivity extends Activity {
 
         iconoAtrasView.setBackground(Ui.iconoDrawable(Ui.TipoIcono.FLECHA_ATRAS, txtPri));
         iconoBuscarView.setBackground(Ui.iconoDrawable(Ui.TipoIcono.LUPA, txtPri));
-        iconoNotasView.setBackground(Ui.iconoDrawable(Ui.TipoIcono.LISTA_NOTAS, txtPri));
+        iconoNotasView.setBackground(Ui.iconoDrawable(Ui.TipoIcono.MENU_PUNTOS, txtPri));
     }
 
     /**

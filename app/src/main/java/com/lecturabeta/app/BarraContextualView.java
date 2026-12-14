@@ -184,24 +184,25 @@ public class BarraContextualView extends LinearLayout {
 
     /**
      * Qué hace:
-     * Construye la fila superior de la barra flotante, compuesta por dos cápsulas redondeadas
-     * con sombra: la cápsula izquierda con los 3 estilos de subrayado + botón de lista de notas,
-     * y la cápsula derecha con la paleta de colores + botón de color personalizado.
+     * Construye el bloque superior de la barra flotante, compuesto por dos cápsulas redondeadas
+     * apiladas y centradas (para que nunca se recorten en pantallas estrechas de Android):
+     * arriba los 3 estilos de subrayado + acceso a lista de notas, y debajo la paleta completa
+     * de los 5 colores rápidos + el botón de color personalizado RGB.
      *
      * Qué necesita para funcionar:
      * El Context de esta vista (obtenido con getContext()) y las utilidades visuales de {@link Ui}.
      */
     private View construirFilaSuperior() {
         Context c = getContext();
-        LinearLayout fila = new LinearLayout(c);
-        fila.setOrientation(HORIZONTAL);
-        fila.setGravity(Gravity.CENTER);
+        LinearLayout bloque = new LinearLayout(c);
+        bloque.setOrientation(VERTICAL);
+        bloque.setGravity(Gravity.CENTER_HORIZONTAL);
 
         // Cápsula 1: estilos 'A' + acceso a lista de notas
         LinearLayout pillEstilos = new LinearLayout(c);
         pillEstilos.setOrientation(HORIZONTAL);
         pillEstilos.setGravity(Gravity.CENTER_VERTICAL);
-        pillEstilos.setPadding(Ui.dp(c, 7), Ui.dp(c, 4), Ui.dp(c, 7), Ui.dp(c, 4));
+        pillEstilos.setPadding(Ui.dp(c, 10), Ui.dp(c, 5), Ui.dp(c, 10), Ui.dp(c, 5));
         // Radio de 999 dp para lograr bordes completamente semicirculares (forma de píldora)
         pillEstilos.setBackground(Ui.cajaRedondeada(
                 Color.argb(246, 34, 38, 49), Ui.dp(c, 999), Color.parseColor("#374151"), Ui.dp(c, 1)));
@@ -211,20 +212,20 @@ public class BarraContextualView extends LinearLayout {
         btnLineaRecta = crearBotonEstilo(EstiloSubrayado.LINEA_RECTA);
         btnOndulado = crearBotonEstilo(EstiloSubrayado.ONDULADO);
 
-        FrameLayout btnLista = crearBotonIconoCompacto(Ui.TipoIcono.LISTA_NOTAS, 17, () -> {
+        FrameLayout btnLista = crearBotonIconoCompacto(Ui.TipoIcono.LISTA_NOTAS, 18, () -> {
             if (alAbrirListaNotas != null) alAbrirListaNotas.run();
         });
 
         pillEstilos.addView(btnResaltado);
-        pillEstilos.addView(btnLineaRecta, margenIzq(4));
-        pillEstilos.addView(btnOndulado, margenIzq(4));
-        pillEstilos.addView(btnLista, margenIzq(4));
+        pillEstilos.addView(btnLineaRecta, margenIzq(6));
+        pillEstilos.addView(btnOndulado, margenIzq(6));
+        pillEstilos.addView(btnLista, margenIzq(6));
 
-        // Cápsula 2: paleta de colores + selector personalizado
+        // Cápsula 2: paleta completa de 5 colores + selector personalizado RGB
         LinearLayout pillColores = new LinearLayout(c);
         pillColores.setOrientation(HORIZONTAL);
         pillColores.setGravity(Gravity.CENTER_VERTICAL);
-        pillColores.setPadding(Ui.dp(c, 8), Ui.dp(c, 5), Ui.dp(c, 8), Ui.dp(c, 5));
+        pillColores.setPadding(Ui.dp(c, 10), Ui.dp(c, 6), Ui.dp(c, 10), Ui.dp(c, 6));
         pillColores.setBackground(Ui.cajaRedondeada(
                 Color.argb(246, 34, 38, 49), Ui.dp(c, 999), Color.parseColor("#374151"), Ui.dp(c, 1)));
         pillColores.setElevation(Ui.dp(c, 6));
@@ -234,15 +235,16 @@ public class BarraContextualView extends LinearLayout {
         contenedorColores.setGravity(Gravity.CENTER_VERTICAL);
         pillColores.addView(contenedorColores);
 
-        FrameLayout btnCustom = crearBotonIconoCompacto(Ui.TipoIcono.PALETA, 18, this::abrirSelectorColorPersonalizado);
-        pillColores.addView(btnCustom, margenIzq(5));
+        FrameLayout btnCustom = crearBotonIconoCompacto(Ui.TipoIcono.PALETA, 19, this::abrirSelectorColorPersonalizado);
+        pillColores.addView(btnCustom, margenIzq(7));
 
-        fila.addView(pillEstilos);
+        bloque.addView(pillEstilos, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams lpCol = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lpCol.leftMargin = Ui.dp(c, 5);
-        fila.addView(pillColores, lpCol);
-        return fila;
+        lpCol.topMargin = Ui.dp(c, 5);
+        bloque.addView(pillColores, lpCol);
+        return bloque;
     }
 
     /**
@@ -361,7 +363,7 @@ public class BarraContextualView extends LinearLayout {
     private void reconstruirCirculosColor() {
         Context c = getContext();
         contenedorColores.removeAllViews();
-        int tam = Ui.dp(c, 20);
+        int tam = Ui.dp(c, 24);
         for (int i = 0; i < Ui.PALETA_SUBRAYADO.length; i++) {
             final String hex = Ui.PALETA_SUBRAYADO[i];
             FrameLayout item = new FrameLayout(c);
@@ -369,7 +371,7 @@ public class BarraContextualView extends LinearLayout {
                     Ui.colorSeguro(hex, Ui.VERDE_PRIORIDAD), tam, Color.argb(55, 255, 255, 255), Ui.dp(c, 1)));
             // Si este círculo corresponde al color activo, dibujamos una palomita centrada
             if (hex.equalsIgnoreCase(colorActualHex)) {
-                TextView check = Ui.texto(c, "✓", 10f, Color.parseColor("#0B0D11"));
+                TextView check = Ui.texto(c, "✓", 11f, Color.parseColor("#0B0D11"));
                 check.setTypeface(null, Typeface.BOLD);
                 item.addView(check, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
@@ -383,7 +385,7 @@ public class BarraContextualView extends LinearLayout {
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(tam, tam);
             if (i > 0) {
-                lp.leftMargin = Ui.dp(c, 5);
+                lp.leftMargin = Ui.dp(c, 7);
             }
             contenedorColores.addView(item, lp);
         }

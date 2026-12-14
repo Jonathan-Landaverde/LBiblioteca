@@ -256,6 +256,7 @@ public class BibliotecaRepositorio {
                 }
                 //noinspection ResultOfMethodCallIgnored
                 Almacenamiento.archivoAnotaciones(id).delete();
+                CacheContenidoLibro.invalidar(id);
                 it.remove();
                 break;
             }
