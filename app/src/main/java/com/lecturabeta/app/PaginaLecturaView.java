@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Layout;
@@ -438,12 +439,69 @@ public class PaginaLecturaView extends View {
             return;
         }
 
-        // Calculamos desde qué altura vertical comienza el texto (más abajo si hay imagen de cabecera)
+        // Calculamos desde qué altura vertical comienza el texto (encabezado de capítulo y/o imagen)
         textoOffsetY = padVerticalPx;
-        if (bitmapCabecera != null && !bitmapCabecera.isRecycled()) {
+        int anchoUtil = Math.max(120, w - padHorizontalPx * 2);
+
+        if (paginaActual.tieneEncabezadoCapitulo()) {
+            // Respiro superior editorial al iniciar un capítulo
+            textoOffsetY += Ui.dp(getContext(), 14);
+
+            // 1. Si el capítulo tiene imagen decorativa, se muestra primero centrada arriba
+            if (bitmapCabecera != null && !bitmapCabecera.isRecycled()) {
+                int altoImg = Math.min(altoCabeceraMaxPx, Ui.dp(getContext(), 120));
+                dibujarBitmapCentrado(canvas, bitmapCabecera,
+                        padHorizontalPx, Math.round(textoOffsetY),
+                        anchoUtil, altoImg);
+                textoOffsetY += altoImg + Ui.dp(getContext(), 14);
+            }
+
+            // 2. Nombre del capítulo (o "Capítulo" si no tiene nombre propio) centrado y destacado
+            String encNombre = paginaActual.getEncabezadoSubtitulo();
+            String encNum = paginaActual.getEncabezadoNumero();
+            if (encNombre.isEmpty() && !encNum.isEmpty()) {
+                encNombre = "Capítulo";
+            }
+
+            if (!encNombre.isEmpty()) {
+                TextPaint pNom = new TextPaint(textPaint);
+                pNom.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+                pNom.setTextSize(Ui.spPx(getContext(), 22f));
+                StaticLayout slNom = StaticLayout.Builder
+                        .obtain(encNombre, 0, encNombre.length(), pNom, anchoUtil)
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setIncludePad(false)
+                        .build();
+                canvas.save();
+                canvas.translate(padHorizontalPx, textoOffsetY);
+                slNom.draw(canvas);
+                canvas.restore();
+                textoOffsetY += slNom.getHeight() + Ui.dp(getContext(), 8);
+            }
+
+            // 3. Número del capítulo centrado debajo del nombre
+            if (!encNum.isEmpty()) {
+                TextPaint pNum = new TextPaint(textPaint);
+                pNum.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+                boolean soloDigitos = encNum.length() <= 4;
+                pNum.setTextSize(Ui.spPx(getContext(), soloDigitos ? 26f : 17.5f));
+                StaticLayout slNum = StaticLayout.Builder
+                        .obtain(encNum, 0, encNum.length(), pNum, anchoUtil)
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setIncludePad(false)
+                        .build();
+                canvas.save();
+                canvas.translate(padHorizontalPx, textoOffsetY);
+                slNum.draw(canvas);
+                canvas.restore();
+                textoOffsetY += slNum.getHeight() + Ui.dp(getContext(), 16);
+            } else {
+                textoOffsetY += Ui.dp(getContext(), 10);
+            }
+        } else if (bitmapCabecera != null && !bitmapCabecera.isRecycled()) {
             dibujarBitmapCentrado(canvas, bitmapCabecera,
                     padHorizontalPx, padVerticalPx,
-                    w - padHorizontalPx * 2, altoCabeceraMaxPx);
+                    anchoUtil, altoCabeceraMaxPx);
             textoOffsetY += getReservaCabeceraPx();
         }
 

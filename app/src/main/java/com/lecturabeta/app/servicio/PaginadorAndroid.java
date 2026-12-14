@@ -46,23 +46,29 @@ public class PaginadorAndroid {
         private final boolean soloImagen;
         private final boolean paginaEnBlanco;
         private final String tituloSeccion;
+        private final String encabezadoNumero;
+        private final String encabezadoSubtitulo;
 
         /**
          * Qué hace:
          * Crea una página paginada guardando su índice, sus posiciones globales, el texto visible,
          * su imagen opcional y las banderas que indican si es solo imagen o página en blanco.
-         *
-         * Qué necesita para funcionar:
-         * - {@code indicePagina}: número de página (empezando en 0).
-         * - {@code inicioGlobal} y {@code finGlobal}: rango de caracteres que ocupa en el texto total del libro.
-         * - {@code texto}: texto que se mostrará en esta página.
-         * - {@code imagenBytes}: bytes de una imagen (portada o ilustración), o {@code null} si no hay.
-         * - {@code soloImagen} y {@code paginaEnBlanco}: indicadores del tipo de página.
-         * - {@code tituloSeccion}: nombre del capítulo o sección al que pertenece.
          */
         public PaginaPaginada(int indicePagina, int inicioGlobal, int finGlobal, String texto,
                               byte[] imagenBytes, boolean soloImagen, boolean paginaEnBlanco,
                               String tituloSeccion) {
+            this(indicePagina, inicioGlobal, finGlobal, texto, imagenBytes, soloImagen, paginaEnBlanco,
+                    tituloSeccion, "", "");
+        }
+
+        /**
+         * Qué hace:
+         * Crea una página paginada incluyendo opcionalmente el encabezado editorial de inicio de capítulo
+         * (número/título grande y nombre del capítulo) que se dibujará centrado encima del primer párrafo.
+         */
+        public PaginaPaginada(int indicePagina, int inicioGlobal, int finGlobal, String texto,
+                              byte[] imagenBytes, boolean soloImagen, boolean paginaEnBlanco,
+                              String tituloSeccion, String encabezadoNumero, String encabezadoSubtitulo) {
             this.indicePagina = indicePagina;
             this.inicioGlobal = inicioGlobal;
             this.finGlobal = finGlobal;
@@ -71,6 +77,8 @@ public class PaginadorAndroid {
             this.soloImagen = soloImagen;
             this.paginaEnBlanco = paginaEnBlanco;
             this.tituloSeccion = tituloSeccion != null ? tituloSeccion : "";
+            this.encabezadoNumero = encabezadoNumero != null ? encabezadoNumero : "";
+            this.encabezadoSubtitulo = encabezadoSubtitulo != null ? encabezadoSubtitulo : "";
         }
 
         /** Qué hace: devuelve el índice (número) de esta página. Qué necesita: no recibe parámetros. */
@@ -89,6 +97,14 @@ public class PaginadorAndroid {
         public boolean isPaginaEnBlanco() { return paginaEnBlanco; }
         /** Qué hace: devuelve el título de la sección o capítulo de esta página. Qué necesita: no recibe parámetros. */
         public String getTituloSeccion() { return tituloSeccion; }
+        /** Qué hace: devuelve la línea principal del encabezado de capítulo (ej. "2" o "CAPÍTULO 18"). */
+        public String getEncabezadoNumero() { return encabezadoNumero; }
+        /** Qué hace: devuelve el nombre o subtítulo del capítulo (ej. "Josh" o "La manipuladora"). */
+        public String getEncabezadoSubtitulo() { return encabezadoSubtitulo; }
+        /** Qué hace: indica si esta página inicia un capítulo con encabezado visual centrado. */
+        public boolean tieneEncabezadoCapitulo() {
+            return !encabezadoNumero.isEmpty() || !encabezadoSubtitulo.isEmpty();
+        }
     }
 
     /**
@@ -122,7 +138,7 @@ public class PaginadorAndroid {
         // Si el libro no viene dividido en secciones (por ejemplo, un PDF), pagina todo el texto de corrido
         if (secciones == null || secciones.isEmpty()) {
             return paginarSegmento(contenido.getTextoCompleto(), 0, paint, anchoSeguro,
-                    altoSeguro, altoSeguro, null, "", 0);
+                    altoSeguro, altoSeguro, null, "", "", "", 0);
         }
 
         // Recorre cada sección del libro y decide si es solo imagen, página en blanco o texto paginable
@@ -137,9 +153,12 @@ public class PaginadorAndroid {
                         sec.getImagenBytes(),
                         true,
                         false,
-                        sec.getTitulo()
+                        sec.getTitulo(),
+                        sec.getEncabezadoNumero(),
+                        sec.getEncabezadoSubtitulo()
                 ));
-            } else if (sec.isPaginaEnBlanco() || (sec.getTexto().isEmpty() && sec.getImagenBytes() == null)) {
+            } else if (sec.isPaginaEnBlanco()
+                    || (sec.getTexto().isEmpty() && sec.getImagenBytes() == null && !sec.tieneEncabezadoCapitulo())) {
                 todas.add(new PaginaPaginada(
                         indiceGlobal++,
                         sec.getInicioGlobal(),
@@ -151,9 +170,17 @@ public class PaginadorAndroid {
                         sec.getTitulo()
                 ));
             } else {
-                // Si la sección tiene imagen de cabecera, reduce el alto de texto de su primera página para que quepa
-                int altoPrimera = sec.getImagenBytes() != null
-                        ? Math.max(140, altoSeguro - reservaCabeceraPx)
+                // Calcula la altura reservada arriba en la primera página (encabezado de capítulo y/o imagen)
+                int reservaArriba = 0;
+                if (sec.tieneEncabezadoCapitulo()) {
+                    float tamBase = paint.getTextSize();
+                    reservaArriba += Math.round(tamBase * (!sec.getEncabezadoSubtitulo().isEmpty() ? 6.2f : 4.2f));
+                }
+                if (sec.getImagenBytes() != null) {
+                    reservaArriba += reservaCabeceraPx;
+                }
+                int altoPrimera = reservaArriba > 0
+                        ? Math.max(140, altoSeguro - reservaArriba)
                         : altoSeguro;
                 List<PaginaPaginada> sub = paginarSegmento(
                         sec.getTexto(),
@@ -164,6 +191,8 @@ public class PaginadorAndroid {
                         altoSeguro,
                         sec.getImagenBytes(),
                         sec.getTitulo(),
+                        sec.getEncabezadoNumero(),
+                        sec.getEncabezadoSubtitulo(),
                         indiceGlobal
                 );
                 todas.addAll(sub);
@@ -197,11 +226,16 @@ public class PaginadorAndroid {
                                                  int altoRestoPx,
                                                  byte[] imagenCabecera,
                                                  String tituloSeccion,
+                                                 String encNumero,
+                                                 String encSubtitulo,
                                                  int indiceInicial) {
         List<PaginaPaginada> paginas = new ArrayList<>();
+        boolean tieneEnc = (encNumero != null && !encNumero.isEmpty())
+                || (encSubtitulo != null && !encSubtitulo.isEmpty());
         if (textoSegmento == null || textoSegmento.isEmpty()) {
             paginas.add(new PaginaPaginada(indiceInicial, baseGlobalOffset, baseGlobalOffset, "",
-                    imagenCabecera, imagenCabecera != null, imagenCabecera == null, tituloSeccion));
+                    imagenCabecera, imagenCabecera != null && !tieneEnc, imagenCabecera == null && !tieneEnc,
+                    tituloSeccion, encNumero, encSubtitulo));
             return paginas;
         }
 
@@ -248,7 +282,7 @@ public class PaginadorAndroid {
                 finVisible--;
             }
 
-            if (finVisible > charIni || (esPrimera && imagenCabecera != null)) {
+            if (finVisible > charIni || (esPrimera && (imagenCabecera != null || tieneEnc))) {
                 String frag = textoSegmento.substring(charIni, finVisible);
                 paginas.add(new PaginaPaginada(
                         indice++,
@@ -258,7 +292,9 @@ public class PaginadorAndroid {
                         esPrimera ? imagenCabecera : null,
                         false,
                         false,
-                        tituloSeccion
+                        tituloSeccion,
+                        esPrimera ? encNumero : "",
+                        esPrimera ? encSubtitulo : ""
                 ));
             }
             lineaInicio = lineaFin + 1;
@@ -267,7 +303,7 @@ public class PaginadorAndroid {
         if (paginas.isEmpty()) {
             paginas.add(new PaginaPaginada(indiceInicial, baseGlobalOffset,
                     baseGlobalOffset + textoSegmento.length(), textoSegmento,
-                    imagenCabecera, false, false, tituloSeccion));
+                    imagenCabecera, false, false, tituloSeccion, encNumero, encSubtitulo));
         }
         return paginas;
     }

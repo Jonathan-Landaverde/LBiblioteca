@@ -181,6 +181,15 @@ public class EpubParserServicio {
                 String dirCapitulo = obtenerDirectorioPadre(rutaCapitulo);
                 String tituloCap = extraerTituloCapitulo(docCap, indiceCap);
                 byte[] imagenSeccion = extraerPrimeraImagenSeccion(zip, docCap, dirCapitulo);
+                // Detecta el encabezado visual del inicio de capítulo (número + nombre) y lo separa del cuerpo narrativo
+                String[] encabezado = extraerEncabezadoCapitulo(docCap);
+                String encNum = encabezado[0];
+                String encSub = encabezado[1];
+                if (!encNum.isEmpty() && !encSub.isEmpty()) {
+                    tituloCap = encNum + ". " + encSub;
+                } else if (!encNum.isEmpty()) {
+                    tituloCap = encNum;
+                }
 
                 // Divide el HTML en sub-bloques si contiene saltos de página explícitos o separadores <hr>
                 List<String> subPartes = extraerBloquesPorSaltoPagina(docCap);
@@ -188,7 +197,10 @@ public class EpubParserServicio {
                     // Si no hay texto, registra la sección como página de solo imagen o página en blanco
                     int pos = textoCompleto.length();
                     if (imagenSeccion != null) {
-                        secciones.add(new SeccionLibro(tituloCap, pos, pos, "", imagenSeccion, true, false));
+                        secciones.add(new SeccionLibro(tituloCap, pos, pos, "", imagenSeccion, true, false, encNum, encSub));
+                        capitulos.add(new Capitulo(tituloCap, pos, pos));
+                    } else if (!encNum.isEmpty() || !encSub.isEmpty()) {
+                        secciones.add(new SeccionLibro(tituloCap, pos, pos, "", null, false, false, encNum, encSub));
                         capitulos.add(new Capitulo(tituloCap, pos, pos));
                     } else {
                         secciones.add(new SeccionLibro(tituloCap, pos, pos, "", null, false, true));
@@ -197,8 +209,10 @@ public class EpubParserServicio {
                     // Si hay texto, agrega cada sub-bloque y calcula su posición de inicio y fin en el texto global
                     for (int p = 0; p < subPartes.size(); p++) {
                         String textoParte = subPartes.get(p);
-                        // La imagen de cabecera solo se adjunta a la primera parte de la sección
+                        // La imagen y el encabezado visual de capítulo solo van en la primera parte de la sección
                         byte[] imgParte = (p == 0) ? imagenSeccion : null;
+                        String numParte = (p == 0) ? encNum : "";
+                        String subParte = (p == 0) ? encSub : "";
                         if (textoParte.trim().isEmpty() && imgParte == null) {
                             int pos = textoCompleto.length();
                             secciones.add(new SeccionLibro(tituloCap, pos, pos, "", null, false, true));
@@ -206,7 +220,7 @@ public class EpubParserServicio {
                         }
                         if (textoParte.trim().isEmpty() && imgParte != null) {
                             int pos = textoCompleto.length();
-                            secciones.add(new SeccionLibro(tituloCap, pos, pos, "", imgParte, true, false));
+                            secciones.add(new SeccionLibro(tituloCap, pos, pos, "", imgParte, true, false, numParte, subParte));
                             capitulos.add(new Capitulo(tituloCap, pos, pos));
                             continue;
                         }
@@ -217,7 +231,7 @@ public class EpubParserServicio {
                         textoCompleto.append(textoParte);
                         int fin = textoCompleto.length();
                         capitulos.add(new Capitulo(tituloCap, inicio, fin));
-                        secciones.add(new SeccionLibro(tituloCap, inicio, fin, textoParte, imgParte, false, false));
+                        secciones.add(new SeccionLibro(tituloCap, inicio, fin, textoParte, imgParte, false, false, numParte, subParte));
                     }
                 }
                 indiceCap++;
@@ -419,6 +433,142 @@ public class EpubParserServicio {
             }
         }
         return null;
+    }
+
+    /**
+     * Qué hace:
+     * Detecta al inicio de un documento XHTML de capítulo el número y/o nombre del capítulo
+     * (por ejemplo "2" + "Josh", o "CAPÍTULO 18" + "La manipuladora") antes de que comience el
+     * cuerpo narrativo, los remueve del DOM para que no salgan duplicados como párrafo normal
+     * y devuelve un arreglo de 2 elementos: [encabezadoNumero, encabezadoSubtitulo].
+     *
+     * Qué necesita para funcionar:
+     * - {@code docCap}: el documento HTML del capítulo analizado con Jsoup.
+     */
+    private String[] extraerEncabezadoCapitulo(Document docCap) {
+        Element body = docCap.body();
+        if (body == null) {
+            return new String[]{"", ""};
+        }
+        Elements candidatos = body.select("h1, h2, h3, h4, p");
+        List<Element> encabezados = new ArrayList<>();
+
+        for (Element el : candidatos) {
+            if (!el.parents().select("h1, h2, h3, h4, p, li, blockquote").isEmpty()) {
+                continue;
+            }
+            String txt = el.text().replace('\u00A0', ' ').replaceAll("\\s+", " ").trim();
+            if (txt.isEmpty()) {
+                continue;
+            }
+            String tag = el.tagName().toLowerCase(Locale.ROOT);
+            String cls = el.className().toLowerCase(Locale.ROOT);
+            boolean esHeading = tag.equals("h1") || tag.equals("h2") || tag.equals("h3") || tag.equals("h4");
+            boolean esClaseTitulo = cls.contains("chap") || cls.contains("cap") || cls.contains("tit")
+                    || cls.contains("num") || cls.contains("head") || cls.contains("sub");
+            boolean pareceCortoDeCabecera = txt.length() <= 65 && !txt.startsWith("—") && !txt.startsWith("-")
+                    && !txt.startsWith("\"") && !txt.startsWith("«");
+
+            // Solo aceptamos elementos de encabezado al principio del capítulo (antes del primer párrafo largo)
+            if ((esHeading || (esClaseTitulo && pareceCortoDeCabecera)) && txt.length() <= 90) {
+                encabezados.add(el);
+                if (encabezados.size() >= 2) {
+                    break;
+                }
+            } else if (encabezados.size() == 1 && pareceCortoDeCabecera && txt.length() <= 45
+                    && !txt.endsWith(".") && !txt.endsWith("?") && !txt.endsWith("!")) {
+                // Caso común: <h1>2</h1> seguido de <p>Josh</p> (nombre del personaje/capítulo)
+                encabezados.add(el);
+                break;
+            } else {
+                // Llegó el primer párrafo de lectura normal; detenemos la búsqueda de encabezado
+                break;
+            }
+        }
+
+        if (encabezados.isEmpty()) {
+            return new String[]{"", ""};
+        }
+
+        String linea1 = encabezados.get(0).text().replace('\u00A0', ' ').replaceAll("\\s+", " ").trim();
+        String linea2 = encabezados.size() >= 2
+                ? encabezados.get(1).text().replace('\u00A0', ' ').replaceAll("\\s+", " ").trim()
+                : "";
+
+        // Si vino todo en una sola línea como "CAPÍTULO 18: La manipuladora" o "2. Josh", lo divide en 2 líneas
+        if (linea2.isEmpty()) {
+            String[] sep = linea1.split("\\s*[:—–\\-]\\s+|(?<=^\\d{1,3})\\.\\s+", 2);
+            if (sep.length == 2 && !sep[0].trim().isEmpty() && !sep[1].trim().isEmpty()) {
+                linea1 = sep[0].trim();
+                linea2 = sep[1].trim();
+            }
+        }
+
+        // Remueve estos elementos del documento para que no aparezcan duplicados en el cuerpo del texto
+        for (Element el : encabezados) {
+            el.remove();
+        }
+
+        // Normaliza el resultado en [numero, nombre]:
+        // - Si solo hay número (ej. "14" o "CAPÍTULO 14"), usa "Capítulo" como nombre por defecto.
+        // - Si hay número y nombre (ej. "16" + "Josh" o "CAPÍTULO 18" + "La manipuladora"), conserva ambos.
+        String numFinal;
+        String nomFinal;
+        if (!linea2.isEmpty()) {
+            if (pareceNumeroCapitulo(linea1) && !pareceNumeroCapitulo(linea2)) {
+                numFinal = linea1;
+                nomFinal = linea2;
+            } else if (!pareceNumeroCapitulo(linea1) && pareceNumeroCapitulo(linea2)) {
+                nomFinal = linea1;
+                numFinal = linea2;
+            } else {
+                numFinal = linea1;
+                nomFinal = linea2;
+            }
+        } else {
+            String soloNum = extraerSoloNumeroDeCapitulo(linea1);
+            if (!soloNum.isEmpty()) {
+                nomFinal = "Capítulo";
+                numFinal = soloNum;
+            } else {
+                nomFinal = linea1;
+                numFinal = "";
+            }
+        }
+        return new String[]{numFinal, nomFinal};
+    }
+
+    /**
+     * Qué hace: Indica si un texto corto corresponde a un número o etiqueta de capítulo
+     * (por ejemplo "2", "22", "CAPÍTULO 18", "Capítulo IV", "Chapter 5").
+     * Qué necesita para funcionar: La cadena de texto a evaluar.
+     */
+    private boolean pareceNumeroCapitulo(String texto) {
+        if (texto == null) return false;
+        String t = texto.trim().toLowerCase(Locale.ROOT);
+        return t.matches("^\\d{1,4}$")
+                || t.matches("^(cap[ií]tulo|chapter|cap\\.?|parte|part)\\s*[\\divxlc]+$");
+    }
+
+    /**
+     * Qué hace: Si la línea es únicamente un número de capítulo (ej. "14" o "CAPÍTULO 14"),
+     * devuelve el número limpio ("14") para mostrar "Capítulo" arriba y el número debajo.
+     * Qué necesita para funcionar: La cadena de texto a evaluar.
+     */
+    private String extraerSoloNumeroDeCapitulo(String texto) {
+        if (texto == null) return "";
+        String t = texto.trim();
+        if (t.matches("^\\d{1,4}$")) {
+            return t;
+        }
+        String lower = t.toLowerCase(Locale.ROOT);
+        if (lower.matches("^(cap[ií]tulo|chapter|cap\\.?)\\s+[\\divxlc]+$")) {
+            int sp = t.lastIndexOf(' ');
+            if (sp >= 0 && sp + 1 < t.length()) {
+                return t.substring(sp + 1).trim();
+            }
+        }
+        return "";
     }
 
     /**

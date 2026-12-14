@@ -30,7 +30,7 @@ import java.util.Map;
 public final class CacheContenidoLibro {
 
     private static final int MAGIC = 0x4C424331; // "LBC1"
-    private static final int VERSION = 1;
+    private static final int VERSION = 3;
     private static final int MAX_EN_MEMORIA = 2;
 
     /**
@@ -132,7 +132,9 @@ public final class CacheContenidoLibro {
                 }
                 boolean soloImagen = in.readBoolean();
                 boolean enBlanco = in.readBoolean();
-                secciones.add(new SeccionLibro(titulo, ini, fin, texto, imgBytes, soloImagen, enBlanco));
+                String encNum = leerCadena(in);
+                String encSub = leerCadena(in);
+                secciones.add(new SeccionLibro(titulo, ini, fin, texto, imgBytes, soloImagen, enBlanco, encNum, encSub));
             }
 
             ContenidoLibro cargado = new ContenidoLibro(textoCompleto, capitulos, secciones, totalPaginasPdf, tieneTexto);
@@ -202,6 +204,8 @@ public final class CacheContenidoLibro {
                 }
                 out.writeBoolean(s.isSoloImagen());
                 out.writeBoolean(s.isPaginaEnBlanco());
+                escribirCadena(out, s.getEncabezadoNumero());
+                escribirCadena(out, s.getEncabezadoSubtitulo());
             }
             out.flush();
         } catch (Exception ignored) {

@@ -68,7 +68,8 @@ public class BarraContextualView extends LinearLayout {
         setOrientation(VERTICAL);
         setGravity(Gravity.CENTER_HORIZONTAL);
 
-        addView(construirFilaSuperior());
+        addView(construirFilaSuperior(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams lpInf = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lpInf.topMargin = Ui.dp(context, 6);
@@ -217,9 +218,9 @@ public class BarraContextualView extends LinearLayout {
         });
 
         pillEstilos.addView(btnResaltado);
-        pillEstilos.addView(btnLineaRecta, margenIzq(6));
-        pillEstilos.addView(btnOndulado, margenIzq(6));
-        pillEstilos.addView(btnLista, margenIzq(6));
+        agregarConMargen(pillEstilos, btnLineaRecta, 6);
+        agregarConMargen(pillEstilos, btnOndulado, 6);
+        agregarConMargen(pillEstilos, btnLista, 6);
 
         // Cápsula 2: paleta completa de 5 colores + selector personalizado RGB
         LinearLayout pillColores = new LinearLayout(c);
@@ -233,10 +234,11 @@ public class BarraContextualView extends LinearLayout {
         contenedorColores = new LinearLayout(c);
         contenedorColores.setOrientation(HORIZONTAL);
         contenedorColores.setGravity(Gravity.CENTER_VERTICAL);
-        pillColores.addView(contenedorColores);
+        pillColores.addView(contenedorColores, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout btnCustom = crearBotonIconoCompacto(Ui.TipoIcono.PALETA, 19, this::abrirSelectorColorPersonalizado);
-        pillColores.addView(btnCustom, margenIzq(7));
+        agregarConMargen(pillColores, btnCustom, 8);
 
         bloque.addView(pillEstilos, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -269,18 +271,18 @@ public class BarraContextualView extends LinearLayout {
         barra.addView(crearBotonAccionPrincipal(Ui.TipoIcono.COPIAR, () -> {
             if (alCopiar != null) alCopiar.run();
         }));
-        barra.addView(crearBotonAccionPrincipal(Ui.TipoIcono.BORRAR, () -> {
+        agregarConMargen(barra, crearBotonAccionPrincipal(Ui.TipoIcono.BORRAR, () -> {
             if (alBorrar != null) alBorrar.run();
-        }), margenIzq(4));
-        barra.addView(crearBotonAccionPrincipal(Ui.TipoIcono.NOTA_LAPIZ, () -> {
+        }), 4);
+        agregarConMargen(barra, crearBotonAccionPrincipal(Ui.TipoIcono.NOTA_LAPIZ, () -> {
             if (alCrearNota != null) alCrearNota.run();
-        }), margenIzq(4));
-        barra.addView(crearBotonAccionPrincipal(Ui.TipoIcono.LUPA, () -> {
+        }), 4);
+        agregarConMargen(barra, crearBotonAccionPrincipal(Ui.TipoIcono.LUPA, () -> {
             if (alBuscar != null) alBuscar.run();
-        }), margenIzq(4));
-        barra.addView(crearBotonAccionPrincipal(Ui.TipoIcono.MARCADOR, () -> {
+        }), 4);
+        agregarConMargen(barra, crearBotonAccionPrincipal(Ui.TipoIcono.MARCADOR, () -> {
             if (alAgregarMarcador != null) alAgregarMarcador.run();
-        }), margenIzq(4));
+        }), 4);
 
         return barra;
     }
@@ -363,7 +365,7 @@ public class BarraContextualView extends LinearLayout {
     private void reconstruirCirculosColor() {
         Context c = getContext();
         contenedorColores.removeAllViews();
-        int tam = Ui.dp(c, 24);
+        int tam = Ui.dp(c, 22);
         for (int i = 0; i < Ui.PALETA_SUBRAYADO.length; i++) {
             final String hex = Ui.PALETA_SUBRAYADO[i];
             FrameLayout item = new FrameLayout(c);
@@ -371,7 +373,7 @@ public class BarraContextualView extends LinearLayout {
                     Ui.colorSeguro(hex, Ui.VERDE_PRIORIDAD), tam, Color.argb(55, 255, 255, 255), Ui.dp(c, 1)));
             // Si este círculo corresponde al color activo, dibujamos una palomita centrada
             if (hex.equalsIgnoreCase(colorActualHex)) {
-                TextView check = Ui.texto(c, "✓", 11f, Color.parseColor("#0B0D11"));
+                TextView check = Ui.texto(c, "✓", 10.5f, Color.parseColor("#0B0D11"));
                 check.setTypeface(null, Typeface.BOLD);
                 item.addView(check, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
@@ -389,6 +391,7 @@ public class BarraContextualView extends LinearLayout {
             }
             contenedorColores.addView(item, lp);
         }
+        requestLayout();
     }
 
     /**
@@ -540,6 +543,27 @@ public class BarraContextualView extends LinearLayout {
             if (accion != null) accion.run();
         });
         return btn;
+    }
+
+    /**
+     * Qué hace:
+     * Agrega una vista hija al LinearLayout padre conservando exactamente su ancho y alto
+     * ya definidos (sin sobrescribirlos con WRAP_CONTENT) y sumándole el margen izquierdo en dp.
+     *
+     * Qué necesita para funcionar:
+     * - padre: LinearLayout contenedor.
+     * - hijo: vista a agregar (con sus LayoutParams ya creados o null).
+     * - margenIzqDp: separación izquierda deseada en unidades dp.
+     */
+    private void agregarConMargen(LinearLayout padre, View hijo, int margenIzqDp) {
+        ViewGroup.LayoutParams orig = hijo.getLayoutParams();
+        LinearLayout.LayoutParams lp = (orig instanceof LinearLayout.LayoutParams)
+                ? (LinearLayout.LayoutParams) orig
+                : new LinearLayout.LayoutParams(
+                        orig != null ? orig.width : ViewGroup.LayoutParams.WRAP_CONTENT,
+                        orig != null ? orig.height : ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = Ui.dp(getContext(), margenIzqDp);
+        padre.addView(hijo, lp);
     }
 
     /**
